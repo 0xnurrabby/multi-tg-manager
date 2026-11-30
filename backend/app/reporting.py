@@ -26,6 +26,8 @@ from telethon.errors import (
     FloodPremiumWaitError,
     FloodWaitError,
     PeerFloodError,
+    UserDeactivatedBanError,
+    UserDeactivatedError,
 )
 from telethon.tl.functions.account import ReportPeerRequest
 from telethon.tl.functions.channels import GetFullChannelRequest
@@ -1076,8 +1078,17 @@ class ReportRun:
                     account = await db.get(Account, account_id)
                 if account:
                     await manager.start_client(account, sync_profile=False)
+            except (UserDeactivatedBanError, UserDeactivatedError):
+                try:
+                    await manager._mark_banned(account_id)
+                except Exception:
+                    pass
             except Exception as exc:
                 log.warning("report: could not restart client %s: %s", account_id, exc)
+                try:
+                    await manager._set_status(account_id, "disconnected")
+                except Exception:
+                    pass
 
         task = asyncio.create_task(restart(), name=f"report-restart-{account_id}")
         self._restart_tasks.add(task)
