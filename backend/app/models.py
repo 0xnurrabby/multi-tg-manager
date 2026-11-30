@@ -129,3 +129,68 @@ class PendingLogin(Base):
     phone: Mapped[str] = mapped_column(String(32), primary_key=True)
     phone_code_hash: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class ReportCampaign(Base):
+    """One mass-report batch. Kept forever so a target can be de-duplicated."""
+    __tablename__ = "report_campaigns"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    target: Mapped[str] = mapped_column(String(255))
+    # Normalised target (username / channel id / invite hash + message id). Used
+    # to stop the same account reporting the same target twice.
+    target_key: Mapped[str] = mapped_column(String(255), index=True)
+    target_kind: Mapped[str] = mapped_column(String(16), default="peer")
+    reason: Mapped[str] = mapped_column(String(24), default="spam")
+    message: Mapped[str] = mapped_column(Text, default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    account_ids_json: Mapped[str] = mapped_column(Text, default="[]")
+    proxy_count: Mapped[int] = mapped_column(Integer, default=0)
+    concurrency: Mapped[int] = mapped_column(Integer, default=2)
+    delay_min: Mapped[float] = mapped_column(Float, default=15)
+    delay_max: Mapped[float] = mapped_column(Float, default=45)
+    status: Mapped[str] = mapped_column(String(16), default="running")
+    dry_run: Mapped[bool] = mapped_column(Boolean, default=False)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    completed: Mapped[int] = mapped_column(Integer, default=0)
+    success: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, default=0)
+    cooling: Mapped[int] = mapped_column(Integer, default=0)
+    breaker: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ReportLog(Base):
+    """Per-account result of a report campaign (audit trail + duplicate guard)."""
+    __tablename__ = "report_logs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    campaign_id: Mapped[int] = mapped_column(
+        ForeignKey("report_campaigns.id", ondelete="CASCADE"), index=True
+    )
+    run_id: Mapped[str] = mapped_column(String(32), index=True)
+    account_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    phone: Mapped[str] = mapped_column(String(32), default="")
+    name: Mapped[str] = mapped_column(String(128), default="")
+    proxy: Mapped[str] = mapped_column(String(255), default="")
+    proxy_ip: Mapped[str] = mapped_column(String(64), default="")
+    target: Mapped[str] = mapped_column(String(255), default="")
+    reason: Mapped[str] = mapped_column(String(24), default="")
+    status: Mapped[str] = mapped_column(String(16), default="")
+    detail: Mapped[str] = mapped_column(Text, default="")
+    response: Mapped[str] = mapped_column(Text, default="")
+    message_text: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class ReportCooldown(Base):
+    """24-hour circuit breaker per account after FloodWait / PeerFlood."""
+    __tablename__ = "report_cooldowns"
+    account_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    until: Mapped[datetime] = mapped_column(DateTime, index=True)
+    reason: Mapped[str] = mapped_column(String(32), default="flood")
+    target: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

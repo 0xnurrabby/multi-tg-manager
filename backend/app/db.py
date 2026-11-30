@@ -125,6 +125,15 @@ async def _migrate_sqlite(conn):
         "ON ai_chat_messages (account_id, created_at)"
     )
 
+    # New report tables are created by create_all; this only handles a DB that
+    # already has the table from a previous build.
+    res = await conn.exec_driver_sql("PRAGMA table_info('report_campaigns')")
+    report_cols = {row[1] for row in res.all()}
+    if report_cols and "dry_run" not in report_cols:
+        await conn.exec_driver_sql(
+            "ALTER TABLE report_campaigns ADD COLUMN dry_run BOOLEAN DEFAULT 0"
+        )
+
 
 async def get_db():
     async with AsyncSessionLocal() as session:

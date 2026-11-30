@@ -13,7 +13,7 @@ from .db import init_db
 from .tg_manager import manager
 from .tunnel import tunnel_manager
 from .auth import router as auth_router, require_auth
-from .routers import accounts, profile, security, groups, messaging, settings as settings_router, bulk
+from .routers import accounts, profile, security, groups, messaging, settings as settings_router, bulk, reports
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logging.getLogger("telethon").setLevel(logging.WARNING)
@@ -28,6 +28,13 @@ async def lifespan(app: FastAPI):
     if not settings.SESSION_SECRET or len(settings.SESSION_SECRET) < 16:
         log.warning("SESSION_SECRET is missing or too short — set it in backend/.env!")
     await init_db()
+    # Runs have no task after a restart — make sure history shows "interrupted"
+    # instead of a campaign that looks like it is still running.
+    try:
+        from .reporting import mark_stale_campaigns
+        await mark_stale_campaigns()
+    except Exception as e:
+        log.warning("report campaign cleanup: %s", e)
     manager.set_loop(asyncio.get_event_loop())
     # Do not make the web UI wait for 300 Telegram clients. Serve immediately
     # and connect accounts in the background.
@@ -105,6 +112,7 @@ app.include_router(groups.router,          dependencies=PROTECTED_DEPS)
 app.include_router(messaging.router,       dependencies=PROTECTED_DEPS)
 app.include_router(settings_router.router, dependencies=PROTECTED_DEPS)
 app.include_router(bulk.router,            dependencies=PROTECTED_DEPS)
+app.include_router(reports.router,         dependencies=PROTECTED_DEPS)
 
 
 # Any /api/* path that didn't match a real route above returns a clean JSON 404

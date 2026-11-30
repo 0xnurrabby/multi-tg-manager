@@ -28,7 +28,7 @@ if not exist "!VENV_PY!" (
 )
 
 echo [check] Verifying Python packages...
-"!VENV_PY!" -c "import fastapi, telethon, bcrypt, itsdangerous, aiosqlite" >nul 2>nul
+"!VENV_PY!" -c "import fastapi, telethon, bcrypt, itsdangerous, aiosqlite, python_socks" >nul 2>nul
 set "DEPS_OK=!errorlevel!"
 echo [check] DEPS_OK=!DEPS_OK!
 

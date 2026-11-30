@@ -389,3 +389,35 @@ class BulkProgressEvent(BaseModel):
     skipped: int = 0
     detail: str = ""
     errors: list[dict] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Report tab
+# ---------------------------------------------------------------------------
+
+class ReportFiltersIn(BaseModel):
+    min_age_days: int = 0
+    twofa: str = "any"          # any | on | off
+    count: int = 0              # 0 = use account_ids / all matching
+    search: str = ""
+
+
+class ReportStartIn(BaseModel):
+    target: str
+    reason: str = "spam"        # spam | fake | scam | illegal | other
+    messages: str               # multi-line variations and/or {spintax}
+    note: str = ""
+    account_ids: list[int] = Field(default_factory=list)
+    filters: ReportFiltersIn = Field(default_factory=ReportFiltersIn)
+    proxies: list[str] = Field(default_factory=list)
+    sticky_template: str = ""
+    delay_min: float = 15
+    delay_max: float = 45
+    concurrency: int = 2
+    skip_reported: bool = True
+    dry_run: bool = False
+
+
+class ReportProxyTestIn(BaseModel):
+    proxies: list[str] = Field(default_factory=list)
+    template: str = ""

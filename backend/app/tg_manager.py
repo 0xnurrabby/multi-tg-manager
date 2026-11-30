@@ -208,6 +208,10 @@ class TgClientManager:
                 return c
         return candidates[0]
 
+    def session_path_for_account(self, acc: Account) -> str:
+        """Public read-only view of the stored session path (report engine)."""
+        return self._session_path_for_account(acc)
+
     def _move_session_files(self, src_base: str, dst_base: str):
         src = Path(src_base)
         dst = Path(dst_base)
@@ -490,7 +494,8 @@ class TgClientManager:
         self._pending.clear()
         self._qr_pending.clear()
 
-    async def start_client(self, acc: Account, sync_profile: bool = True) -> TelegramClient:
+    async def start_client(self, acc: Account, sync_profile: bool = True,
+                           backfill: bool = True) -> TelegramClient:
         lock = await self._acc_lock(acc.id)
         async with lock:
             if acc.id in self._clients:
@@ -512,10 +517,11 @@ class TgClientManager:
                 except Exception:
                     pass
             # backfill recent 777000 messages we may have missed while offline
-            try:
-                await self._backfill_777000(acc.id, cli, limit=50)
-            except Exception as e:
-                log.warning("backfill 777000 for %s: %s", acc.phone, e)
+            if backfill:
+                try:
+                    await self._backfill_777000(acc.id, cli, limit=50)
+                except Exception as e:
+                    log.warning("backfill 777000 for %s: %s", acc.phone, e)
             return cli
 
     async def stop_client(self, account_id: int):

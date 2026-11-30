@@ -110,6 +110,7 @@ Every account you've added. Click one to select it. Each row has:
 - **Groups** — join / leave groups & channels, plus delete every message *you* sent in any group
 - **Messages** — send a message, react to a post, "view" a post to inflate its view count
 - **Bulk** — apply changes (name, bio, photo) to many accounts at once, optionally from a CSV
+- **Report** — mass-report a username, channel, bot or post through one dedicated proxy per account, with warm-up, FloodWait cooling and a circuit breaker
 - **Settings** — speed limits, session folder, export accounts as JSON
 
 ### Top bar
@@ -143,6 +144,9 @@ Security tab → expand an account → **Pull latest 50**. Useful for accounts y
 Groups tab → pick the account on the left sidebar → find the group in the list → **Del My Msgs**. It counts first (so you know what'll happen), asks you to confirm, then deletes — for everyone.
 
 ---
+
+**Mass-report a scammer**
+Report tab → pick accounts by age / 2FA → paste a target (`@username`, `t.me/...`, or `t.me/channel/123`) → choose the category → add one message per line or `{spintax|variations}` → paste one proxy per account (or a sticky template with `{id}`) → **Test proxy & check IP** → **Start report**. Tick **Dry run** first to verify the warm-up without sending anything. FloodWait puts that account on a 24-hour cooldown, and 3 failures in a row pause the whole queue. Full details: [docs/REPORT_TAB.md](docs/REPORT_TAB.md).
 
 ## Where your data lives
 

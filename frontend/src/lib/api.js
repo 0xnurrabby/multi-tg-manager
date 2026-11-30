@@ -212,6 +212,20 @@ export const Endpoints = {
   autoEmail: (payload, onEvent) =>
     streamNDJSON('/api/security/email/auto', payload, onEvent),
 
+  // Report tab (mass reporting through dedicated proxies)
+  reportTestProxies: (payload) => api.post('/api/reports/proxy/test', payload),
+  reportStart: (payload) => api.post('/api/reports/start', payload),
+  reportRun: (runId, logLimit = 300) =>
+    api.get(`/api/reports/runs/${runId}`, { log_limit: logLimit }),
+  reportPause: (runId) => api.post(`/api/reports/runs/${runId}/pause`),
+  reportResume: (runId) => api.post(`/api/reports/runs/${runId}/resume`),
+  reportStop: (runId) => api.post(`/api/reports/runs/${runId}/stop`),
+  reportHistory: (limit = 50) => api.get('/api/reports/history', { limit }),
+  reportCooldowns: () => api.get('/api/reports/cooldowns'),
+  reportClearCooldown: (accountId) => api.del(`/api/reports/cooldowns/${accountId}`),
+  reportTargetHistory: (target) => api.get('/api/reports/target_history', { target }),
+
+
 
   joinGroup: (id, target) => api.post(`/api/groups/${id}/join`, { target }),
   bulkJoin: (ids, target, onEvent) => streamNDJSON('/api/groups/bulk_join', { account_ids: ids, target }, onEvent),
