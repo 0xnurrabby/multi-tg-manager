@@ -411,11 +411,23 @@ class ReportStartIn(BaseModel):
     filters: ReportFiltersIn = Field(default_factory=ReportFiltersIn)
     proxies: list[str] = Field(default_factory=list)
     sticky_template: str = ""
+    use_provider: bool = False
     delay_min: float = 15
     delay_max: float = 45
     concurrency: int = 2
     skip_reported: bool = True
     dry_run: bool = False
+
+
+class ReportProviderIn(BaseModel):
+    host: str = "gw.dataimpulse.com"
+    port: int = 823
+    protocol: str = "http"          # http | socks5
+    login: str = ""
+    password: Optional[str] = None  # blank/None keeps the stored password
+    clear_password: bool = False
+    country: str = ""               # e.g. bd, in, pk (optional)
+
 
 
 class ReportProxyTestIn(BaseModel):

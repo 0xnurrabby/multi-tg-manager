@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from sqlalchemy import select, update
 from telethon import TelegramClient
@@ -50,7 +50,7 @@ from telethon.tl.types import (
 
 from .config import settings
 from .db import AsyncSessionLocal
-from .models import Account, ReportCampaign, ReportCooldown, ReportLog
+from .models import Account, AppSetting, ReportCampaign, ReportCooldown, ReportLog
 from .tg_manager import manager
 from .utils import friendly_error
 
@@ -496,6 +496,134 @@ async def test_proxies(lines: list[str], template: str = "",
     await asyncio.gather(*(check(i, spec, display, err)
                            for i, (_idx, spec, display, err) in enumerate(entries)))
     return results
+
+
+# ---------------------------------------------------------------------------
+# DataImpulse gateway (stored once, unique sticky session per account)
+# ---------------------------------------------------------------------------
+
+PROVIDER_DEFAULTS = {
+    "host": "gw.dataimpulse.com",
+    "port": 823,
+    "protocol": "http",
+    "country": "",
+}
+PROVIDER_KEYS = {
+    "host": "dataimpulse_host",
+    "port": "dataimpulse_port",
+    "protocol": "dataimpulse_protocol",
+    "login": "dataimpulse_login",
+    "password": "dataimpulse_password",
+    "country": "dataimpulse_country",
+}
+
+
+async def get_provider_config(include_password: bool = False) -> dict:
+    async with AsyncSessionLocal() as db:
+        res = await db.execute(
+            select(AppSetting).where(AppSetting.key.in_(PROVIDER_KEYS.values()))
+        )
+        values = {row.key: row.value for row in res.scalars().all()}
+    protocol = (values.get(PROVIDER_KEYS["protocol"]) or "http").lower()
+    default_port = 824 if protocol == "socks5" else 823
+    config = {
+        "host": values.get(PROVIDER_KEYS["host"]) or PROVIDER_DEFAULTS["host"],
+        "port": int(values.get(PROVIDER_KEYS["port"]) or default_port),
+        "protocol": protocol if protocol in ("http", "socks5") else "http",
+        "login": values.get(PROVIDER_KEYS["login"]) or "",
+        "country": (values.get(PROVIDER_KEYS["country"]) or "").lower(),
+        "has_password": bool(values.get(PROVIDER_KEYS["password"])),
+    }
+    if include_password:
+        config["password"] = values.get(PROVIDER_KEYS["password"]) or ""
+    return config
+
+
+async def save_provider_config(payload) -> dict:
+    protocol = (payload.protocol or "http").strip().lower()
+    if protocol not in ("http", "socks5"):
+        raise ValueError("Protocol must be http or socks5")
+    host = (payload.host or PROVIDER_DEFAULTS["host"]).strip()
+    if not host:
+        raise ValueError("Gateway host is required")
+    try:
+        port = int(payload.port or (824 if protocol == "socks5" else 823))
+    except (TypeError, ValueError):
+        raise ValueError("Invalid gateway port")
+    if not (1 <= port <= 65535):
+        raise ValueError("Invalid gateway port")
+    login = (payload.login or "").strip()
+    country = (payload.country or "").strip().lower()
+
+    if login and not payload.password and not payload.clear_password:
+        current = await get_provider_config()
+        if not current.get("has_password"):
+            raise ValueError("Password is required for a new DataImpulse login")
+
+    async def upsert(key: str, value: str):
+        row = await db.get(AppSetting, key)
+        if row is None:
+            db.add(AppSetting(key=key, value=value))
+        else:
+            row.value = value
+
+    async with AsyncSessionLocal() as db:
+        await upsert(PROVIDER_KEYS["host"], host)
+        await upsert(PROVIDER_KEYS["port"], str(port))
+        await upsert(PROVIDER_KEYS["protocol"], protocol)
+        await upsert(PROVIDER_KEYS["login"], login)
+        await upsert(PROVIDER_KEYS["country"], country)
+        if payload.clear_password:
+            await upsert(PROVIDER_KEYS["password"], "")
+        elif payload.password:
+            await upsert(PROVIDER_KEYS["password"], payload.password)
+        await db.commit()
+    return await get_provider_config()
+
+
+def _provider_spec(config: dict, session_id: str) -> ProxySpec:
+    if not config.get("login") or not config.get("password"):
+        raise ValueError(
+            "DataImpulse gateway is not configured. Save the provider login and "
+            "password in the Report tab first."
+        )
+    scheme = "socks5" if config.get("protocol") == "socks5" else "http"
+    port = int(config.get("port") or (824 if scheme == "socks5" else 823))
+    country = (config.get("country") or "").strip().lower()
+    prefix = f"__cr.{country};" if country else "__"
+    username = f"{config['login']}{prefix}sessid.{session_id}"
+    password = quote(config["password"], safe="")
+    line = f"{scheme}://{username}:{password}@{config['host']}:{port}"
+    return parse_proxy(line)
+
+
+async def build_provider_assignments(
+    accounts: list[Account],
+) -> list[tuple[Account, ProxySpec]]:
+    config = await get_provider_config(include_password=True)
+    if not config.get("login") or not config.get("password"):
+        raise ValueError(
+            "DataImpulse gateway is not configured. Add the login/password in "
+            "the Report tab, or switch to manual proxies."
+        )
+    return [
+        (account, _provider_spec(config, f"rpt{account.id}"))
+        for account in accounts
+    ]
+
+
+async def test_provider() -> dict:
+    config = await get_provider_config(include_password=True)
+    spec = _provider_spec(config, "rptcheck")
+    started = time.perf_counter()
+    ip = await proxy_exit_ip(spec, timeout=20.0)
+    return {
+        "ok": True,
+        "ip": ip,
+        "ms": round((time.perf_counter() - started) * 1000),
+        "line": spec.display,
+        "error": "",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1235,8 +1363,10 @@ async def start_campaign(db, body) -> dict:
             "Wait for it to finish or stop it first."
         )
 
-    assignments = build_proxy_assignments(
-        accounts, body.proxies, body.sticky_template,
+    assignments = (
+        await build_provider_assignments(accounts)
+        if body.use_provider
+        else build_proxy_assignments(accounts, body.proxies, body.sticky_template)
     )
 
     delay_min = max(0.0, float(body.delay_min))

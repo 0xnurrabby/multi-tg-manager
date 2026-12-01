@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import reporting
 from ..db import get_db
-from ..schemas import ReportProxyTestIn, ReportStartIn
+from ..schemas import ReportProxyTestIn, ReportProviderIn, ReportStartIn
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -18,6 +18,30 @@ async def proxy_test(body: ReportProxyTestIn):
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"results": results}
+
+
+@router.get("/provider")
+async def get_provider():
+    return await reporting.get_provider_config()
+
+
+@router.put("/provider")
+async def save_provider(body: ReportProviderIn):
+    try:
+        return await reporting.save_provider_config(body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/provider/test")
+async def test_provider():
+    try:
+        return await reporting.test_provider()
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, f"Gateway test failed: {str(exc)[:180]}") from exc
+
 
 
 @router.post("/start")

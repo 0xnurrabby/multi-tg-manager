@@ -1,4 +1,5 @@
 import { describeTarget, REPORT_REASONS, spintaxVariationCount } from '../../lib/report'
+import ReportMessagePack from './ReportMessagePack.jsx'
 
 const KIND_LABEL = {
   peer: 'Peer report',
@@ -83,6 +84,8 @@ export default function ReportTargetCard({
         </span>
         <span className="nb-badge bg-white text-ink ml-auto">≈ {variations} variation(s)</span>
       </div>
+
+      <ReportMessagePack onLoad={onMessages} disabled={disabled} />
 
       <label className="block text-[11px] text-muted mt-4">
         Optional proof / context note

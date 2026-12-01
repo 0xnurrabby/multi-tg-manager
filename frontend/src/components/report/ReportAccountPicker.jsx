@@ -23,6 +23,7 @@ export default function ReportAccountPicker({
   onSelectAll,
   onClear,
   capacity,
+  proxyMode = 'manual',
   disabled = false,
 }) {
   const shown = eligible.slice(0, 250)
@@ -117,9 +118,13 @@ export default function ReportAccountPicker({
       </div>
 
       <div className={'nb-note nb-note-' + (overCapacity ? 'err' : 'info') + ' px-3 py-2 mt-3 text-[11px]'}>
-        {Number.isFinite(capacity)
-          ? `${capacity} unique proxy line(s) available. Every selected account needs its own IP.`
-          : 'Sticky template active — each account gets its own session/IP automatically.'}
+        {proxyMode === 'provider'
+          ? 'DataImpulse gateway active — each account gets its own sticky session/IP automatically.'
+          : proxyMode === 'provider-missing'
+            ? 'DataImpulse gateway selected — save the login/password in the proxy card first.'
+            : proxyMode === 'template'
+              ? 'Sticky template active — each account gets its own session/IP automatically.'
+              : `${capacity} unique proxy line(s) available. Every selected account needs its own IP.`}
         {overCapacity && ` You selected ${selectedCount} accounts, so add ${selectedCount - capacity} more proxy line(s).`}
       </div>
 

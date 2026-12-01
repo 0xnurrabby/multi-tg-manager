@@ -62,8 +62,14 @@ socks5://user-session-{id}:pass@host:port
 
 ### DataImpulse
 
-Use the login/password from the DataImpulse dashboard. For a unique sticky IP
-per account, append `__sessid.{id}` to the login:
+The easiest path is the **DataImpulse gateway** tab inside the proxy card:
+save the dashboard login/password once, then every campaign uses it. The app
+adds `__sessid.rpt<account-id>` (and optional `__cr.<country>;`) automatically,
+so each account gets its own sticky session. The password is stored only on the
+backend and is never returned to the browser.
+
+Manual format is still supported. Use the login/password from the DataImpulse
+dashboard and append `__sessid.{id}` to the login:
 
 ```text
 http://LOGIN__sessid.{id}:PASSWORD@gw.dataimpulse.com:823
@@ -74,8 +80,9 @@ http://LOGIN__sessid.{id}:PASSWORD@gw.dataimpulse.com:823
   specific country: `LOGIN__cr.bd;sessid.{id}`.
 - `sessid` keeps one IP for roughly 30 minutes. The report engine still checks
   the real exit IP and skips a duplicate, so two accounts never share one IP.
-- With one DataImpulse credential you need the **sticky template** field (not a
-  pool of repeated lines); `{id}` becomes `rpt<account-id>`.
+- With one DataImpulse credential you need the **sticky template** field or the
+  **DataImpulse gateway** mode (not a pool of repeated lines); `{id}` becomes
+  `rpt<account-id>`.
 
 `{id}` / `{session}` become `rpt<account-id>`, `{account}` is the numeric id,
 `{phone}` is the digits-only phone and `{rand}` is a random token.

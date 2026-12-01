@@ -214,6 +214,9 @@ export const Endpoints = {
 
   // Report tab (mass reporting through dedicated proxies)
   reportTestProxies: (payload) => api.post('/api/reports/proxy/test', payload),
+  reportProvider: () => api.get('/api/reports/provider'),
+  reportSaveProvider: (payload) => api.put('/api/reports/provider', payload),
+  reportTestProvider: () => api.post('/api/reports/provider/test'),
   reportStart: (payload) => api.post('/api/reports/start', payload),
   reportRun: (runId, logLimit = 300) =>
     api.get(`/api/reports/runs/${runId}`, { log_limit: logLimit }),

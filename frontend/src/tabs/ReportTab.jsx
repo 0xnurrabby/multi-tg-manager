@@ -30,6 +30,19 @@ export default function ReportTab({ accounts = [] }) {
   const [note, setNote] = useState('')
   const [proxies, setProxies] = useState('')
   const [stickyTemplate, setStickyTemplate] = useState('')
+  const [useProvider, setUseProvider] = useState(false)
+  const [provider, setProvider] = useState(null)
+  const [providerForm, setProviderForm] = useState({
+    host: 'gw.dataimpulse.com',
+    port: 823,
+    protocol: 'http',
+    login: '',
+    password: '',
+    country: '',
+  })
+  const [providerSaving, setProviderSaving] = useState(false)
+  const [providerTesting, setProviderTesting] = useState(false)
+  const [providerTest, setProviderTest] = useState(null)
   const [delayMin, setDelayMin] = useState(15)
   const [delayMax, setDelayMax] = useState(45)
   const [concurrency, setConcurrency] = useState(2)
@@ -50,7 +63,9 @@ export default function ReportTab({ accounts = [] }) {
   const eligible = useMemo(() => filterReportAccounts(accounts, filters), [accounts, filters])
   const proxyLines = useMemo(() => splitProxyLines(proxies), [proxies])
   const capacity = useMemo(() => proxyCapacity(proxyLines, stickyTemplate), [proxyLines, stickyTemplate])
+  const effectiveCapacity = useProvider ? Infinity : capacity
   const runIsActive = run?.status === 'running' || run?.status === 'paused'
+  const providerReady = !!(provider?.login && provider?.has_password)
   const selectedCount = selectedIds.size
 
   // First load: preselect the oldest N eligible accounts.
@@ -91,6 +106,22 @@ export default function ReportTab({ accounts = [] }) {
   // Resume the last run from localStorage after a reload / tab switch.
   useEffect(() => {
     loadHistory()
+    Endpoints.reportProvider()
+      .then((config) => {
+        setProvider(config)
+        setProviderForm((form) => ({
+          ...form,
+          host: config.host || form.host,
+          port: config.port || form.port,
+          protocol: config.protocol || form.protocol,
+          login: config.login || '',
+          country: config.country || '',
+          password: '',
+        }))
+        if (config.login && config.has_password) setUseProvider(true)
+      })
+      .catch(() => { /* provider is optional */ })
+
     let saved = null
     try { saved = localStorage.getItem(RUN_KEY) } catch { /* ignore */ }
     if (!saved) return
@@ -166,19 +197,71 @@ export default function ReportTab({ accounts = [] }) {
     }
   }
 
+  async function saveProvider() {
+    if (!providerForm.login.trim()) return toast.error('DataImpulse login is required')
+    if (!providerForm.password && !provider?.has_password) {
+      return toast.error('DataImpulse password is required')
+    }
+    setProviderSaving(true)
+    try {
+      const config = await Endpoints.reportSaveProvider({
+        ...providerForm,
+        login: providerForm.login.trim(),
+        host: providerForm.host.trim() || 'gw.dataimpulse.com',
+        country: providerForm.country.trim(),
+        password: providerForm.password || null,
+      })
+      setProvider(config)
+      setProviderForm((form) => ({
+        ...form,
+        host: config.host,
+        port: config.port,
+        protocol: config.protocol,
+        login: config.login,
+        country: config.country,
+        password: '',
+      }))
+      setUseProvider(true)
+      toast.success('DataImpulse gateway saved')
+    } catch (error) {
+      toast.error(error.message)
+    } finally {
+      setProviderSaving(false)
+    }
+  }
+
+  async function testProviderGateway() {
+    setProviderTesting(true)
+    try {
+      const result = await Endpoints.reportTestProvider()
+      setProviderTest(result)
+      if (result?.ok) toast.success(`Gateway online · ${result.ip}`)
+      else toast.error(result?.error || 'Gateway test failed')
+    } catch (error) {
+      setProviderTest({ ok: false, line: '', ip: '', ms: 0, error: error.message })
+      toast.error(error.message)
+    } finally {
+      setProviderTesting(false)
+    }
+  }
+
   async function startReport() {
     if (runIsActive) {
-      toast.error('A campaign is already running — pause or stop it first')
+      toast.error('A campaign is already running - pause or stop it first')
       return
     }
     if (!target.trim()) return toast.error('Add a target')
     if (!messages.trim()) return toast.error('Add at least one report message')
     if (!selectedCount) return toast.error('Select at least one account')
-    if (!proxyLines.length && !stickyTemplate.trim()) {
+    if (useProvider) {
+      if (!providerReady) {
+        return toast.error('Save the DataImpulse login/password first')
+      }
+    } else if (!proxyLines.length && !stickyTemplate.trim()) {
       return toast.error('Add a proxy pool or a sticky session template')
     }
-    if (Number.isFinite(capacity) && selectedCount > capacity) {
-      return toast.error(`Need ${selectedCount} unique proxies; only ${capacity} found`)
+    if (Number.isFinite(effectiveCapacity) && selectedCount > effectiveCapacity) {
+      return toast.error(`Need ${selectedCount} unique proxies; only ${effectiveCapacity} found`)
     }
     const minDelay = Math.max(0, Number(delayMin) || 0)
     const maxDelay = Math.max(0, Number(delayMax) || 0)
@@ -192,8 +275,9 @@ export default function ReportTab({ accounts = [] }) {
         messages,
         note: note.trim(),
         account_ids: [...selectedIds],
-        proxies: proxyLines,
-        sticky_template: stickyTemplate.trim(),
+        proxies: useProvider ? [] : proxyLines,
+        sticky_template: useProvider ? '' : stickyTemplate.trim(),
+        use_provider: useProvider,
         delay_min: minDelay,
         delay_max: maxDelay,
         concurrency: Number(concurrency) || 1,
@@ -245,7 +329,9 @@ export default function ReportTab({ accounts = [] }) {
     }
   }
 
-  const missingProxies = Number.isFinite(capacity) ? Math.max(0, selectedCount - capacity) : 0
+  const missingProxies = Number.isFinite(effectiveCapacity)
+    ? Math.max(0, selectedCount - effectiveCapacity)
+    : 0
   const reasonLabel = REPORT_REASONS.find((item) => item.value === reason)?.label || reason
 
   return (
@@ -284,7 +370,8 @@ export default function ReportTab({ accounts = [] }) {
           onSelectOldest={selectOldest}
           onSelectAll={selectAll}
           onClear={clearSelection}
-          capacity={capacity}
+          capacity={effectiveCapacity}
+          proxyMode={useProvider ? (providerReady ? 'provider' : 'provider-missing') : (stickyTemplate.trim() ? 'template' : 'manual')}
           disabled={busy || runIsActive}
         />
 
@@ -309,11 +396,21 @@ export default function ReportTab({ accounts = [] }) {
           onProxies={setProxies}
           template={stickyTemplate}
           onTemplate={setStickyTemplate}
-          capacity={capacity}
+          capacity={effectiveCapacity}
           selectedCount={selectedCount}
           tests={tests}
           testing={testing}
           onTest={testProxies}
+          useProvider={useProvider}
+          onUseProvider={setUseProvider}
+          provider={provider}
+          providerForm={providerForm}
+          onProviderForm={setProviderForm}
+          onSaveProvider={saveProvider}
+          onTestProvider={testProviderGateway}
+          providerSaving={providerSaving}
+          providerTesting={providerTesting}
+          providerTest={providerTest}
           disabled={busy || runIsActive}
         />
 
@@ -425,7 +522,17 @@ export default function ReportTab({ accounts = [] }) {
                 {missingProxies} more unique proxy line(s) needed.
               </span>
             )}
-            {!runIsActive && !missingProxies && proxyLines.length > 0 && (
+            {!runIsActive && !missingProxies && useProvider && providerReady && (
+              <span className="text-[11px] text-muted">
+                DataImpulse gateway · one sticky session per account.
+              </span>
+            )}
+            {!runIsActive && useProvider && !providerReady && (
+              <span className="text-[11px] text-brand-err">
+                Save the DataImpulse gateway login/password first.
+              </span>
+            )}
+            {!runIsActive && !missingProxies && !useProvider && proxyLines.length > 0 && (
               <span className="text-[11px] text-muted">
                 {proxyLines.length} proxy line(s) ready · 1-to-1 binding enforced.
               </span>
