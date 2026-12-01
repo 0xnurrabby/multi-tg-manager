@@ -57,8 +57,25 @@ A **sticky template** gives each account a unique session automatically. It must
 contain `{id}` or `{session}`:
 
 ```text
-socks5://user-session-{id}:pass@gw.dataimpulse.com:823
+socks5://user-session-{id}:pass@host:port
 ```
+
+### DataImpulse
+
+Use the login/password from the DataImpulse dashboard. For a unique sticky IP
+per account, append `__sessid.{id}` to the login:
+
+```text
+http://LOGIN__sessid.{id}:PASSWORD@gw.dataimpulse.com:823
+```
+
+- Port `823` = HTTP/HTTPS, port `824` = SOCKS5.
+- Add `__cr.bd` (or another country code) before `;sessid` if you want a
+  specific country: `LOGIN__cr.bd;sessid.{id}`.
+- `sessid` keeps one IP for roughly 30 minutes. The report engine still checks
+  the real exit IP and skips a duplicate, so two accounts never share one IP.
+- With one DataImpulse credential you need the **sticky template** field (not a
+  pool of repeated lines); `{id}` becomes `rpt<account-id>`.
 
 `{id}` / `{session}` become `rpt<account-id>`, `{account}` is the numeric id,
 `{phone}` is the digits-only phone and `{rand}` is a random token.

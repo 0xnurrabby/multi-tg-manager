@@ -35,7 +35,7 @@ export default function ReportProxyCard({
           rows={5}
           value={proxies}
           onChange={(e) => onProxies(e.target.value)}
-          placeholder={'socks5://user:pass@gw.dataimpulse.com:823\nhttp://user:pass@gw.dataimpulse.com:823'}
+          placeholder={'http://LOGIN__sessid.1:PASSWORD@gw.dataimpulse.com:823\nhttp://LOGIN__sessid.2:PASSWORD@gw.dataimpulse.com:823'}
           disabled={disabled}
         />
       </label>
@@ -46,13 +46,15 @@ export default function ReportProxyCard({
           className="nb-input !py-1.5 text-sm mt-1 font-mono"
           value={template}
           onChange={(e) => onTemplate(e.target.value)}
-          placeholder="socks5://user-session-{id}:pass@gw.dataimpulse.com:823"
+          placeholder="http://LOGIN__sessid.{id}:PASSWORD@gw.dataimpulse.com:823"
           disabled={disabled}
         />
       </label>
       <div className="text-[10px] text-muted mt-1">
-        <code>{'{id}'}</code> / <code>{'{session}'}</code> become a unique per-account session.
-        Leave the pool empty when using a template. Never share one IP between two accounts.
+        DataImpulse: append <code>__sessid.{'{id}'}</code> to your dashboard login,
+        use port <b>823</b> for HTTP or <b>824</b> for SOCKS5. <code>{'{id}'}</code> /{' '}
+        <code>{'{session}'}</code> become a unique session per account. Do not type
+        <code>user:pass</code> literally — use the real login/password from the dashboard.
       </div>
 
       <div className="flex items-center gap-2 mt-3 flex-wrap">
