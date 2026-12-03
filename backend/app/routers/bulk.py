@@ -27,7 +27,7 @@ import zipfile
 
 from ..db import get_db, AsyncSessionLocal
 from ..models import Account
-from ..schemas import BulkAiProfileIn, BulkProfileIn
+from ..schemas import BulkAiProfileIn, BulkBioIn, BulkProfileIn
 from ..tg_manager import manager
 from ..utils import bulk_stream
 from .. import ai_store
@@ -319,8 +319,19 @@ async def bulk_profile(body: BulkProfileIn, db: AsyncSession = Depends(get_db)):
        - same first_name/last_name/bio for everyone (with optional number suffix), OR
        - per_account: { account_id: {first_name, last_name, bio} } (from CSV import)
     """
+    if not body.account_ids:
+        raise HTTPException(400, "Select at least one account")
+
     res = await db.execute(select(Account).where(Account.id.in_(body.account_ids)))
     by_id = {a.id: a for a in res.scalars().all()}
+    if not by_id:
+        raise HTTPException(400, "None of the selected accounts exist")
+
+    def _text(value):
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
 
     # Pre-compute the field changes per account in selection order so the parallel
     # workers stay deterministic (e.g. "Family 1", "Family 2" numbering).
@@ -331,10 +342,12 @@ async def bulk_profile(body: BulkProfileIn, db: AsyncSession = Depends(get_db)):
         acc = by_id.get(aid)
         if not acc:
             continue
-        per = body.per_account.get(str(aid)) if body.per_account else None
-        fn = (per or {}).get("first_name") if per else body.first_name
-        ln = (per or {}).get("last_name") if per else body.last_name
-        bio = (per or {}).get("bio") if per else body.bio
+        per = (body.per_account or {}).get(str(aid)) or None
+        fn = _text((per or {}).get("first_name")) if per else _text(body.first_name)
+        ln = _text((per or {}).get("last_name")) if per else _text(body.last_name)
+        bio = _text((per or {}).get("bio")) if per else _text(body.bio)
+        if body.clear_bio and not per:
+            bio = ""
         # Username: can come from CSV (per-account) OR simple mode with append_number.
         # Telegram usernames are globally unique, so simple mode only works with
         # append_number to generate unique usernames (e.g. "myuser1", "myuser2").
@@ -350,7 +363,17 @@ async def bulk_profile(body: BulkProfileIn, db: AsyncSession = Depends(get_db)):
                 ln = f"{ln} {n}"; used_number = True
             kw["last_name"] = ln
         if bio is not None:
+            if len(bio) > 70:
+                raise HTTPException(
+                    400, f"{acc.phone}: bio is {len(bio)} characters, Telegram allows 70",
+                )
             kw["about"] = bio
+        for field in ("first_name", "last_name"):
+            value = kw.get(field)
+            if value is not None and len(value) > 64:
+                raise HTTPException(
+                    400, f"{acc.phone}: {field} is {len(value)} characters, max 64",
+                )
         plan[aid] = kw
         if uname:
             cleaned = uname.strip().lstrip("@")
@@ -362,6 +385,9 @@ async def bulk_profile(body: BulkProfileIn, db: AsyncSession = Depends(get_db)):
                 uname_plan[aid] = cleaned
         if used_number:
             n += 1
+
+    if not any(plan.values()) and not uname_plan:
+        raise HTTPException(400, "Nothing to change - fill a name, username or bio")
 
     accounts = [
         (a.id, a.phone, (f"{a.first_name or ''} {a.last_name or ''}".strip() or a.phone))
@@ -404,6 +430,64 @@ async def bulk_profile(body: BulkProfileIn, db: AsyncSession = Depends(get_db)):
                     if username_set is not None: acc.username = username_set
                     await s.commit()
         return "ok", ", ".join(detail)
+
+    return StreamingResponse(bulk_stream(accounts, _do), media_type="application/x-ndjson")
+
+
+@router.post("/bio")
+async def bulk_bio(body: BulkBioIn, db: AsyncSession = Depends(get_db)):
+    """Streaming bulk bio-only edit.
+
+    - ``bios``: one line per account in selection order (cycles when shorter)
+    - ``text``: the same bio for every selected account
+    - ``clear``: wipe the bio on every selected account
+
+    Kept separate from /profile so a bio run never touches names or usernames.
+    """
+    if not body.account_ids:
+        raise HTTPException(400, "Select at least one account")
+
+    options = [b.strip() for b in (body.bios or []) if b and b.strip()]
+    if not body.clear and not options and not (body.text or "").strip():
+        raise HTTPException(400, "Write a bio, load a list, or tick clear")
+
+    res = await db.execute(select(Account).where(Account.id.in_(body.account_ids)))
+    by_id = {a.id: a for a in res.scalars().all()}
+    if not by_id:
+        raise HTTPException(400, "None of the selected accounts exist")
+
+    plan: dict[int, str] = {}
+    for index, aid in enumerate(body.account_ids):
+        if aid not in by_id:
+            continue
+        if body.clear:
+            bio = ""
+        elif options:
+            bio = options[index % len(options)]
+        else:
+            bio = (body.text or "").strip()
+        if len(bio) > 70:
+            raise HTTPException(
+                400, f"{by_id[aid].phone}: bio is {len(bio)} characters, Telegram allows 70",
+            )
+        plan[aid] = bio
+
+    accounts = [
+        (a.id, a.phone, (f"{a.first_name or ''} {a.last_name or ''}".strip() or a.phone))
+        for a in (by_id[i] for i in body.account_ids if i in by_id)
+    ]
+
+    async def _do(cli, aid):
+        bio = plan.get(aid)
+        if bio is None:
+            return "ok", "nothing to change"
+        await cli(UpdateProfileRequest(about=bio))
+        async with AsyncSessionLocal() as s:
+            acc = await s.get(Account, aid)
+            if acc:
+                acc.bio = bio
+                await s.commit()
+        return "ok", (f"{len(bio)} chars" if bio else "cleared")
 
     return StreamingResponse(bulk_stream(accounts, _do), media_type="application/x-ndjson")
 

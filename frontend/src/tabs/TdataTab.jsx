@@ -1,0 +1,534 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Endpoints } from '../lib/api'
+import { useToast } from '../lib/toast.jsx'
+import { useBulkProgress } from '../lib/useBulkProgress'
+import { ageLabel, ageTimestamp, sortByAge } from '../lib/util'
+import AccountAvatar from '../components/AccountAvatar'
+import ProgressModal from '../components/ProgressModal'
+
+// 900 accounts in the DOM makes the tab crawl; render a window and rely on search.
+const RENDER_LIMIT = 250
+
+// Age must come from the oldest 777000 message only. created_at is just the
+// order this tool first saw the account, so it must never drive a "1mo+" claim.
+function ageDays(a) {
+  if (!a?.tg_since) return null
+  const t = ageTimestamp({ tg_since: a.tg_since })
+  if (!Number.isFinite(t) || t >= Number.MAX_SAFE_INTEGER) return null
+  return Math.max(0, Math.floor((Date.now() - t) / 86400000))
+}
+
+function fmtSize(bytes) {
+  const n = Number(bytes || 0)
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
+  if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`
+  return `${n} B`
+}
+
+function accountName(a) {
+  return `${a.first_name || ''} ${a.last_name || ''}`.trim() || a.phone
+}
+
+export default function TdataTab({ accounts, onDone }) {
+  const toast = useToast()
+  const { progress, run, close } = useBulkProgress()
+
+  // 'off' = accounts without 2FA (ready to export), 'on' = accounts with 2FA
+  const [side, setSide] = useState('off')
+  const [query, setQuery] = useState('')
+  const [sort, setSort] = useState('oldest')
+  const [minAge, setMinAge] = useState('any')
+  const [ids, setIds] = useState([])
+
+  const [newPassword, setNewPassword] = useState('')
+  const [newHint, setNewHint] = useState('')
+  const [passwordBank, setPasswordBank] = useState('')
+
+  const [sourceDir, setSourceDir] = useState('')
+  const [scan, setScan] = useState(null)
+  const [scanning, setScanning] = useState(false)
+  const [includeSaved, setIncludeSaved] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [exportResult, setExportResult] = useState(null)
+
+  const [archives, setArchives] = useState([])
+
+  const onCount = useMemo(() => accounts.filter((a) => a.has_2fa).length, [accounts])
+  const offCount = accounts.length - onCount
+  const aged30 = useMemo(() => accounts.filter((a) => (ageDays(a) || 0) >= 30).length, [accounts])
+
+  const sideList = useMemo(
+    () => accounts.filter((a) => (side === 'on' ? a.has_2fa : !a.has_2fa)),
+    [accounts, side],
+  )
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    let list = sideList
+
+    if (q) {
+      list = list.filter((a) => {
+        const name = accountName(a).toLowerCase()
+        return (
+          name.includes(q) ||
+          (a.phone || '').toLowerCase().includes(q) ||
+          (a.username || '').toLowerCase().includes(q)
+        )
+      })
+    }
+
+    if (minAge !== 'any') {
+      const need = minAge === '30d' ? 30 : minAge === '90d' ? 90 : minAge === '1y' ? 365 : 0
+      list = list.filter((a) => (ageDays(a) || 0) >= need)
+    }
+
+    if (sort === 'oldest') return sortByAge(list)
+    if (sort === 'newest') {
+      return list.slice().sort((a, b) => ageTimestamp(b) - ageTimestamp(a))
+    }
+    return list.slice().sort((a, b) => accountName(a).localeCompare(accountName(b)))
+  }, [sideList, query, minAge, sort])
+
+  const shown = visible.slice(0, RENDER_LIMIT)
+  const allVisibleSelected = visible.length > 0 && visible.every((a) => ids.includes(a.id))
+
+  const refreshArchives = useCallback(() => {
+    Endpoints.tdataExports()
+      .then((r) => setArchives(r?.items || []))
+      .catch(() => setArchives([]))
+  }, [])
+
+  useEffect(() => { refreshArchives() }, [refreshArchives])
+
+  // Selection belongs to one side only; switching sides clears it so a 2FA-off
+  // run never mixes with a 2FA-on export.
+  function switchSide(next) {
+    setSide(next)
+    setIds([])
+    setExportResult(null)
+  }
+
+  function toggle(id) {
+    setIds((arr) => (arr.includes(id) ? arr.filter((x) => x !== id) : [...arr, id]))
+  }
+
+  function toggleAll() {
+    if (allVisibleSelected) {
+      const visibleIds = new Set(visible.map((a) => a.id))
+      setIds((arr) => arr.filter((id) => !visibleIds.has(id)))
+    } else {
+      setIds((arr) => [...new Set([...arr, ...visible.map((a) => a.id)])])
+    }
+  }
+
+  function bankList() {
+    return passwordBank.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+  }
+
+  async function turnOff2fa() {
+    if (!ids.length) return toast.error('Select accounts first')
+    if (!confirm(`Turn OFF 2FA on ${ids.length} account(s)?\n\nThe saved password from login is tried first, then the password list.`)) return
+    await run(`2FA off (${ids.length})`, (onEvent) =>
+      Endpoints.bulk2faOff({ account_ids: ids, password_bank: bankList() }, onEvent))
+    setIds([])
+    // the accounts just moved to the "2FA off" side
+    setSide('off')
+    onDone?.()
+  }
+
+  async function turnOn2fa() {
+    if (!ids.length) return toast.error('Select accounts first')
+    if (!newPassword.trim()) return toast.error('Write the new 2FA password')
+    if (newPassword.trim().length < 6) return toast.error('Telegram needs at least 6 characters')
+    if (!confirm(`Turn ON 2FA for ${ids.length} account(s)?\n\nThe same password is used for every selected account.`)) return
+    await run(`2FA on (${ids.length})`, (onEvent) =>
+      Endpoints.bulk2fa({
+        account_ids: ids,
+        new_password: newPassword.trim(),
+        hint: newHint.trim(),
+        password_bank: bankList(),
+      }, onEvent))
+    setIds([])
+    setSide('on')
+    onDone?.()
+  }
+
+  async function scanFolder() {
+    if (!sourceDir.trim()) return toast.error('Paste the folder that holds your tdata folders')
+    setScanning(true)
+    setScan(null)
+    try {
+      const result = await Endpoints.tdataScan(sourceDir.trim())
+      setScan(result)
+      if (!result.ready) toast.error('No ready folder found - check the path and folder names')
+      else toast.success(`${result.ready} folder(s) matched an account`)
+    } catch (error) {
+      toast.error(error.message)
+    } finally {
+      setScanning(false)
+    }
+  }
+
+  async function buildZip() {
+    if (!ids.length) return toast.error('Select accounts first')
+    if (!sourceDir.trim()) return toast.error('Add the tdata source folder')
+    setExporting(true)
+    setExportResult(null)
+    try {
+      const result = await Endpoints.tdataExport({
+        account_ids: ids,
+        source_dir: sourceDir.trim(),
+        include_saved_password: includeSaved,
+      })
+      setExportResult(result)
+      if (result.ok) {
+        toast.success(`Zip ready: ${result.filename}`)
+        refreshArchives()
+      } else {
+        toast.error(result.error || 'Nothing was exported')
+      }
+    } catch (error) {
+      toast.error(error.message)
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  async function removeArchive(name) {
+    if (!confirm(`Delete ${name}?`)) return
+    try {
+      await Endpoints.tdataDeleteExport(name)
+      refreshArchives()
+      toast.success('Archive deleted')
+    } catch (error) {
+      toast.error(error.message)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* header */}
+      <section className="nb-card p-5">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <div className="micro-label">Tdata workspace</div>
+            <h1 className="display-title text-[28px] mt-1">Sell-ready account bundles</h1>
+            <p className="text-sm text-muted mt-2 max-w-[70ch] leading-6">
+              Every account with its age, 2FA state and phone number. Turn 2FA off, then
+              match real Telegram Desktop tdata folders to accounts and build the zip
+              AccsMarket expects. The app validates the folders before writing anything.
+            </p>
+          </div>
+          <div className="flex gap-2 flex-wrap">
+            <span className="nb-badge bg-brand-ok text-black">{accounts.length} accounts</span>
+            <span className="nb-badge bg-brand-warn text-black">{aged30} are 1mo+</span>
+          </div>
+        </div>
+
+        <div className="nb-note nb-note-info px-3 py-2 mt-4 text-[11px] leading-5">
+          <b>How tdata is made:</b> open Telegram Desktop for an account (the login code arrives
+          in its existing session, no SMS), close the app, then point this tab at the folder that
+          contains those <code>tdata</code> folders. The zip is built here, but the tdata itself
+          always comes from Telegram Desktop - that is the only app that can write the format.
+        </div>
+      </section>
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        {/* accounts */}
+        <section className="nb-card p-5 xl:col-span-2">
+          <div className="flex gap-1">
+            <button
+              type="button"
+              className={'nb-tab flex-1 ' + (side === 'off' ? 'nb-tab-active' : '')}
+              onClick={() => switchSide('off')}
+            >
+              2FA off · {offCount}
+            </button>
+            <button
+              type="button"
+              className={'nb-tab flex-1 ' + (side === 'on' ? 'nb-tab-active' : '')}
+              onClick={() => switchSide('on')}
+            >
+              2FA on · {onCount}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-3">
+            <input
+              className="nb-input sm:col-span-3"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search name, phone or @username…"
+            />
+            <select className="nb-input" value={minAge} onChange={(e) => setMinAge(e.target.value)}>
+              <option value="any">Any age</option>
+              <option value="30d">1 month+</option>
+              <option value="90d">3 months+</option>
+              <option value="1y">1 year+</option>
+            </select>
+            <select className="nb-input" value={sort} onChange={(e) => setSort(e.target.value)}>
+              <option value="oldest">Oldest first</option>
+              <option value="newest">Newest first</option>
+              <option value="name">Name A-Z</option>
+            </select>
+            <button type="button" className="nb-btn" onClick={toggleAll} disabled={!visible.length}>
+              {allVisibleSelected ? 'Clear visible' : `Select visible (${visible.length})`}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 mt-2 text-[11px] text-muted flex-wrap">
+            <span>{visible.length} account(s) in this tab</span>
+            {ids.length > 0 && <span className="nb-badge bg-ink text-paper">{ids.length} selected</span>}
+            {visible.length > RENDER_LIMIT && (
+              <span>showing first {RENDER_LIMIT} - use search to narrow</span>
+            )}
+            {ids.length > 0 && (
+              <button className="nb-btn !py-0.5 !px-2 text-[10px] ml-auto" onClick={() => setIds([])}>
+                Clear selection
+              </button>
+            )}
+          </div>
+
+          <div className="mt-3 max-h-[62vh] overflow-y-auto pr-1 space-y-1">
+            {shown.map((a) => {
+              const days = ageDays(a)
+              return (
+                <label
+                  key={a.id}
+                  className={
+                    'nb-card-sm px-2.5 py-2 flex items-center gap-2.5 cursor-pointer ' +
+                    (ids.includes(a.id) ? 'ring-1 ring-[color:var(--ink)]' : '')
+                  }
+                >
+                  <input type="checkbox" checked={ids.includes(a.id)} onChange={() => toggle(a.id)} />
+                  <AccountAvatar account={a} size={32} showOnline />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13px] font-medium truncate">{accountName(a)}</div>
+                    <div className="text-[10px] font-mono text-muted truncate">
+                      {a.phone}{a.username ? ` · @${a.username}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-[11px] font-mono">{ageLabel(a.tg_since) || 'unknown'}</div>
+                    {days !== null && days >= 30 && (
+                      <span className="nb-badge bg-brand-ok text-black !text-[9px]">1mo+</span>
+                    )}
+                  </div>
+                  <span
+                    className={
+                      'w-2 h-2 rounded-full shrink-0 ' +
+                      (a.status === 'connected' ? 'bg-brand-ok' : 'bg-brand-warn')
+                    }
+                    title={a.status}
+                  />
+                </label>
+              )
+            })}
+            {!shown.length && (
+              <div className="text-sm text-muted py-8 text-center">
+                Nothing here. {side === 'on' ? 'No account has 2FA on.' : 'Every account has 2FA on.'}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* actions */}
+        <div className="space-y-4">
+          <section className="nb-card p-5">
+            <div className="micro-label">{side === 'on' ? '2FA on · turn it off' : '2FA off · turn it on'}</div>
+            <h2 className="display-title text-[20px] mt-1">
+              {side === 'on' ? 'Turn off 2FA' : 'Turn on 2FA'}
+            </h2>
+
+            {side === 'on' ? (
+              <>
+                <p className="text-[11px] text-muted mt-2 leading-5">
+                  AccsMarket needs accounts without 2FA. The password saved at login is tried
+                  first; add extras below only for accounts the app does not remember.
+                </p>
+                <button className="nb-btn-pri mt-3 w-full" onClick={turnOff2fa} disabled={!ids.length}>
+                  Turn off 2FA · {ids.length}
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="text-[11px] text-muted mt-2 leading-5">
+                  Only needed if you want to protect an account again. Export does not require it.
+                </p>
+                <label className="block text-[10px] text-muted mt-3">
+                  New 2FA password
+                  <input
+                    type="password"
+                    className="nb-input !py-1 text-[11px] mt-0.5 font-mono"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="same for every selected account"
+                  />
+                </label>
+                <label className="block text-[10px] text-muted mt-2">
+                  Hint (optional)
+                  <input
+                    className="nb-input !py-1 text-[11px] mt-0.5"
+                    value={newHint}
+                    onChange={(e) => setNewHint(e.target.value)}
+                  />
+                </label>
+                <button className="nb-btn-pri mt-3 w-full" onClick={turnOn2fa} disabled={!ids.length}>
+                  Turn on 2FA · {ids.length}
+                </button>
+              </>
+            )}
+
+            <label className="block text-[10px] text-muted mt-3">
+              Extra current passwords (one per line, max 5 tried)
+              <textarea
+                className="nb-input !py-1 text-[11px] mt-0.5 font-mono"
+                rows={3}
+                value={passwordBank}
+                onChange={(e) => setPasswordBank(e.target.value)}
+                placeholder="only for accounts whose saved password is missing"
+              />
+            </label>
+          </section>
+
+          <section className="nb-card p-5">
+            <div className="micro-label">Build zip</div>
+            <h2 className="display-title text-[20px] mt-1">AccsMarket bundle</h2>
+
+            <label className="block text-[10px] text-muted mt-3">
+              Folder with your tdata exports
+              <input
+                className="nb-input !py-1 text-[11px] mt-0.5 font-mono"
+                value={sourceDir}
+                onChange={(e) => setSourceDir(e.target.value)}
+                placeholder="C:\Users\you\desktop-tdata"
+              />
+            </label>
+            <div className="flex gap-2 mt-2">
+              <button className="nb-btn !py-1.5 !px-3 text-xs flex-1" onClick={scanFolder} disabled={scanning}>
+                {scanning ? 'Scanning…' : 'Scan folder'}
+              </button>
+            </div>
+
+            {scan && (
+              <div className="mt-3 text-[11px] space-y-1">
+                <div className="flex gap-2 flex-wrap">
+                  <span className="nb-badge bg-brand-ok text-black">{scan.ready} ready</span>
+                  <span className="nb-badge bg-brand-warn text-black">{scan.no_account} no account</span>
+                  <span className="nb-badge bg-brand-err text-black">{scan.not_tdata} not tdata</span>
+                </div>
+                <div className="max-h-32 overflow-auto font-mono text-[10px] text-muted">
+                  {scan.folders.slice(0, 60).map((row, i) => (
+                    <div key={i} className="truncate">
+                      <span className={
+                        row.status === 'ready' ? 'text-brand-ok' : 'text-brand-err'
+                      }>●</span>{' '}
+                      {row.phone || '?'} · {row.status}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {side === 'on' && (
+              <div className="nb-note nb-note-warn px-2.5 py-1.5 text-[10px] mt-2 leading-4">
+                These accounts still have 2FA on, so the export would block every one of them.
+                Turn 2FA off first, then switch to the <b>2FA off</b> tab.
+              </div>
+            )}
+
+            <label className="flex items-start gap-2 mt-3 text-[11px]">
+              <input
+                type="checkbox"
+                checked={includeSaved}
+                onChange={(e) => setIncludeSaved(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Write the saved 2FA password into <code>accounts.txt</code>.
+                Off = every line ends with <code>-</code> (2FA already removed).
+              </span>
+            </label>
+
+            <button
+              className="nb-btn-pri mt-3 w-full"
+              onClick={buildZip}
+              disabled={exporting || !ids.length || side === 'on'}
+            >
+              {exporting ? 'Building…' : `Build zip · ${ids.length} account(s)`}
+            </button>
+
+            {exportResult && (
+              <div className="mt-3">
+                {exportResult.ok ? (
+                  <div className="nb-note nb-note-info px-3 py-2 text-[11px]">
+                    <div className="font-medium">{exportResult.filename}</div>
+                    <div className="text-muted">
+                      {exportResult.included.length} account(s) · {fmtSize(exportResult.size)} ·{' '}
+                      {exportResult.lines} data line(s)
+                    </div>
+                    <a
+                      className="nb-btn !py-1 !px-2 text-[11px] mt-2 inline-flex"
+                      href={Endpoints.tdataDownloadUrl(exportResult.filename)}
+                    >
+                      Download zip
+                    </a>
+                  </div>
+                ) : (
+                  <div className="nb-note nb-note-err px-3 py-2 text-[11px]">{exportResult.error}</div>
+                )}
+                {!!exportResult.blocked?.length && (
+                  <div className="text-[10px] text-brand-err mt-2">
+                    {exportResult.blocked.length} blocked (2FA still on):{' '}
+                    {exportResult.blocked.slice(0, 4).map((r) => r.phone).join(', ')}
+                    {exportResult.blocked.length > 4 ? '…' : ''}
+                  </div>
+                )}
+                {!!exportResult.missing?.length && (
+                  <div className="text-[10px] text-brand-warn mt-1">
+                    {exportResult.missing.length} missing tdata folder:{' '}
+                    {exportResult.missing.slice(0, 4).map((r) => r.phone).join(', ')}
+                    {exportResult.missing.length > 4 ? '…' : ''}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="text-[10px] text-muted mt-3 leading-4">
+              Rules applied: folder name must be the phone number, <code>key_datas</code> must
+              exist inside, 2FA must be off, and <code>accounts.txt</code> uses
+              <code> phone:password</code> with a colon.
+            </div>
+          </section>
+
+          <section className="nb-card p-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="micro-label">Saved archives</div>
+                <h2 className="display-title text-[18px] mt-1">Built zips</h2>
+              </div>
+              <button className="nb-btn !py-1 !px-2 text-[10px]" onClick={refreshArchives}>Refresh</button>
+            </div>
+            <div className="mt-2 space-y-1 max-h-56 overflow-auto">
+              {archives.map((row) => (
+                <div key={row.name} className="nb-card-sm px-2 py-1.5 text-[11px] flex items-center gap-2">
+                  <span className="font-mono truncate flex-1">{row.name}</span>
+                  <span className="text-muted shrink-0">{fmtSize(row.size)}</span>
+                  <a className="nb-btn !py-0.5 !px-1.5 text-[10px]" href={Endpoints.tdataDownloadUrl(row.name)}>
+                    Get
+                  </a>
+                  <button className="nb-btn-err !py-0.5 !px-1.5 text-[10px]" onClick={() => removeArchive(row.name)}>
+                    Del
+                  </button>
+                </div>
+              ))}
+              {!archives.length && <div className="text-[11px] text-muted py-3">No zip built yet.</div>}
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <ProgressModal progress={progress} onClose={close} />
+    </div>
+  )
+}

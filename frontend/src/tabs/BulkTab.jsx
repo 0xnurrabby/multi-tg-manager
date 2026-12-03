@@ -43,6 +43,10 @@ export default function BulkTab({ accounts, onDone }) {
   const photoRef = useRef(null)
   const [busy, setBusy] = useState(false)
   const [aiEstimate, setAiEstimate] = useState(null)
+  // bio-only bulk edit (kept apart from the profile form so one run never
+  // touches names or usernames)
+  const [bioBulk, setBioBulk] = useState('')
+  const [clearBio, setClearBio] = useState(false)
 
   const allChecked = ids.length === accounts.length && accounts.length > 0
   const toggleAll = () => setIds(allChecked ? [] : accounts.map((a) => a.id))
@@ -143,6 +147,37 @@ export default function BulkTab({ accounts, onDone }) {
     onDone?.()
   }
 
+  async function applyBio() {
+    if (ids.length === 0) { toast.error('Pick accounts'); return }
+    const lines = bioBulk.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+    if (!clearBio && lines.length === 0) {
+      toast.error('Write a bio, load a list, or tick clear')
+      return
+    }
+    const tooLong = lines.find((line) => line.length > 70)
+    if (tooLong) {
+      toast.error(`Bio is ${tooLong.length}/70 characters: "${tooLong.slice(0, 24)}…"`)
+      return
+    }
+    const what = clearBio
+      ? 'Clear the bio'
+      : lines.length > 1
+        ? `Apply ${lines.length} bio line(s)`
+        : 'Apply this bio'
+    if (!confirm(`${what} on ${ids.length} account(s)?`)) return
+
+    setBusy(true)
+    await run(`Bulk bio (${ids.length} accounts)`, (onEvent) =>
+      Endpoints.bulkBio({
+        account_ids: ids,
+        bios: lines.length > 1 ? lines : [],
+        text: lines.length === 1 ? lines[0] : null,
+        clear: clearBio,
+      }, onEvent))
+    setBusy(false)
+    onDone?.()
+  }
+
   // ----- PHOTOS -----
   function addPhotos(e) {
     const list = Array.from(e.target.files || [])
@@ -161,6 +196,11 @@ export default function BulkTab({ accounts, onDone }) {
     () => imagePhotos.map((f) => ({ name: f.name, size: f.size, url: URL.createObjectURL(f) })),
     [imagePhotos]
   )
+
+  // bio card preview state
+  const bioLines = bioBulk.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+  const bioOver = bioLines.some((line) => line.length > 70)
+  const bioLongest = bioLines.reduce((max, line) => Math.max(max, line.length), 0)
 
   async function applyPhoto() {
     if (photos.length === 0) { toast.error('Pick at least one photo or ZIP'); return }
@@ -310,6 +350,58 @@ export default function BulkTab({ accounts, onDone }) {
             {csvRows.length > 0 && ids.length > 0 && (
               <span className="ml-1 opacity-70">(using CSV — {Math.min(ids.length, csvRows.length)} mapped)</span>
             )}
+          </button>
+        </div>
+
+        <div className="nb-card p-4">
+          <div className="flex items-start justify-between gap-3 flex-wrap mb-3">
+            <div>
+              <h3 className="display-title text-[20px]">Bulk bio</h3>
+              <p className="text-[11px] text-muted mt-1 max-w-[62ch] leading-5">
+                Bio only — names and usernames are left alone. Write one line per account in
+                selection order, or a single line to use on everyone. Telegram allows 70 characters.
+              </p>
+            </div>
+            <span className={'nb-badge text-black ' + (bioOver ? 'bg-brand-err' : 'bg-brand-ok')}>
+              {bioLines.length} line(s) / {ids.length} selected
+            </span>
+          </div>
+
+          <textarea
+            className="nb-input font-mono text-[12px]"
+            rows={5}
+            value={bioBulk}
+            onChange={(e) => setBioBulk(e.target.value)}
+            placeholder={'One bio per line, e.g.\nCrypto trader | DM for collab\nJust here for the news\nMarketing guy, based in Dhaka'}
+            disabled={busy}
+          />
+
+          <div className="flex items-center gap-3 mt-2 flex-wrap text-[11px]">
+            <span className={bioOver ? 'text-brand-err font-medium' : 'text-muted'}>
+              longest line: {bioLongest}/70
+            </span>
+            {bioLines.length > 1 && ids.length > bioLines.length && (
+              <span className="text-muted">
+                only {bioLines.length} line(s) for {ids.length} accounts — lines repeat in order
+              </span>
+            )}
+            <label className="flex items-center gap-1.5 ml-auto">
+              <input
+                type="checkbox"
+                checked={clearBio}
+                onChange={(e) => setClearBio(e.target.checked)}
+                disabled={busy}
+              />
+              Clear bio instead
+            </label>
+          </div>
+
+          <button
+            className="nb-btn-pri mt-3"
+            disabled={busy || (!clearBio && bioLines.length === 0) || bioOver}
+            onClick={applyBio}
+          >
+            {clearBio ? `Clear bio on ${ids.length}` : `Apply bio to ${ids.length}`}
           </button>
         </div>
 

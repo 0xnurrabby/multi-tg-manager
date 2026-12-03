@@ -1,0 +1,404 @@
+"""Tdata export workspace.
+
+Telegram's ``tdata`` format can only be written by Telegram Desktop itself, so
+this module never invents one. It validates the folders you export from
+Telegram Desktop, matches each folder to an account by phone number, and builds
+the exact bundle AccsMarket asks for:
+
+    <phone>/key_datas
+    <phone>/D877F783D5D3EF8C/...
+    accounts.txt          # "<phone>:<password>", one line per account
+
+The zip is written to ``<sessions>/tdata_exports`` and can be downloaded or
+deleted from the Tdata tab. Nothing here touches a live Telegram session.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import secrets_store
+from ..config import settings
+from ..db import get_db
+from ..models import Account
+from ..schemas import TdataExportIn, TdataScanIn
+
+router = APIRouter(prefix="/api/tdata", tags=["tdata"])
+
+EXPORT_DIRNAME = "tdata_exports"
+PASSWORD_PLACEHOLDER = "-"
+TDATA_NAMES = ("tdata", "Telegram Desktop")
+
+
+# ---------------------------------------------------------------------------
+# Path / phone helpers
+# ---------------------------------------------------------------------------
+
+def _digits(value: str) -> str:
+    return re.sub(r"\D", "", str(value or ""))
+
+
+def norm_phone(value: str) -> str:
+    """"+88 017-1234 5678" -> "+8801712345678" (empty when there is no digit)."""
+    digits = _digits(value)
+    return f"+{digits}" if digits else ""
+
+
+def export_dir() -> Path:
+    path = settings.sessions_path / EXPORT_DIRNAME
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _resolve_dir(raw: str) -> Path:
+    text = (raw or "").strip().strip('"').strip("'")
+    if not text:
+        raise HTTPException(400, "Folder path is required")
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        raise HTTPException(400, "Use a full folder path, for example C:\\Users\\you\\tdata")
+    try:
+        path = path.resolve()
+    except OSError as exc:
+        raise HTTPException(400, f"Invalid folder: {exc}") from exc
+    if not path.exists() or not path.is_dir():
+        raise HTTPException(400, f"Folder not found: {path}")
+    if path.parent == path:
+        raise HTTPException(400, "Pick the folder that holds your tdata folders, not a drive root")
+    return path
+
+
+def _has_key_datas(folder: Path) -> bool:
+    try:
+        return any(p.is_file() and p.name.lower() == "key_datas" for p in folder.iterdir())
+    except OSError:
+        return False
+
+
+def _find_tdata_root(folder: Path) -> Path | None:
+    """Return the folder that directly contains ``key_datas``, or None."""
+    if not folder.is_dir():
+        return None
+    if _has_key_datas(folder):
+        return folder
+    for name in TDATA_NAMES:
+        sub = folder / name
+        if sub.is_dir() and _has_key_datas(sub):
+            return sub
+    return None
+
+
+def _folder_phone(folder: Path) -> str:
+    """Phone number a tdata folder belongs to.
+
+    Accepts ``+88017...`` directly, or ``+88017.../tdata`` and
+    ``+88017.../Telegram Desktop/tdata`` layouts.
+    """
+    current = folder
+    for _ in range(3):
+        if current.name.lower() not in ("tdata", "telegram desktop"):
+            break
+        current = current.parent
+    return norm_phone(current.name)
+
+
+def _index_folders(root: Path) -> dict[str, Path]:
+    """Map normalised phone -> folder that contains key_datas."""
+    candidates: list[Path] = []
+    if _find_tdata_root(root) is not None:
+        candidates.append(root)
+    else:
+        try:
+            candidates.extend(sorted(p for p in root.iterdir() if p.is_dir()))
+        except OSError:
+            pass
+
+    index: dict[str, Path] = {}
+    for folder in candidates:
+        tdata = _find_tdata_root(folder)
+        if not tdata:
+            continue
+        phone = _folder_phone(folder)
+        if phone:
+            index.setdefault(phone, tdata)
+    return index
+
+
+# ---------------------------------------------------------------------------
+# Account rows
+# ---------------------------------------------------------------------------
+
+def _row(acc: Account) -> dict:
+    age_days = None
+    if acc.tg_since:
+        age_days = max(0, (datetime.utcnow() - acc.tg_since).days)
+    return {
+        "id": acc.id,
+        "phone": acc.phone,
+        "name": (f"{acc.first_name or ''} {acc.last_name or ''}".strip() or acc.phone),
+        "username": acc.username or "",
+        "has_2fa": bool(acc.has_2fa),
+        "status": acc.status,
+        "tg_since": acc.tg_since.isoformat() if acc.tg_since else None,
+        "age_days": age_days,
+    }
+
+
+@router.get("/overview")
+async def overview(db: AsyncSession = Depends(get_db)):
+    res = await db.execute(select(Account).order_by(Account.id))
+    items = [_row(a) for a in res.scalars().all()]
+    return {
+        "total": len(items),
+        "with_2fa": sum(1 for i in items if i["has_2fa"]),
+        "without_2fa": sum(1 for i in items if not i["has_2fa"]),
+        "aged_30d": sum(1 for i in items if (i["age_days"] or 0) >= 30),
+        "items": items,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Scan a folder of tdata exports
+# ---------------------------------------------------------------------------
+
+def _scan_sync(root: Path, accounts: list[Account]) -> list[dict]:
+    by_phone = {norm_phone(a.phone): a for a in accounts}
+    index = _index_folders(root)
+    rows: list[dict] = []
+
+    for phone, tdata in sorted(index.items()):
+        acc = by_phone.get(phone)
+        rows.append({
+            "phone": phone,
+            "folder": str(tdata),
+            "account_id": acc.id if acc else None,
+            "account_phone": acc.phone if acc else "",
+            "name": (f"{acc.first_name or ''} {acc.last_name or ''}".strip() if acc else ""),
+            "has_2fa": bool(acc.has_2fa) if acc else False,
+            "status": "ready" if acc else "no_account",
+        })
+
+    # Folders that exist but are not a valid tdata export, so the UI can show
+    # them instead of silently ignoring the mistake.
+    known = {str(p) for p in index.values()}
+    candidates: list[Path] = []
+    if _find_tdata_root(root) is not None:
+        candidates.append(root)
+    else:
+        try:
+            candidates.extend(sorted(p for p in root.iterdir() if p.is_dir()))
+        except OSError:
+            pass
+    for folder in candidates:
+        tdata = _find_tdata_root(folder)
+        if tdata and str(tdata) in known:
+            continue
+        rows.append({
+            "phone": _folder_phone(folder),
+            "folder": str(tdata or folder),
+            "account_id": None,
+            "account_phone": "",
+            "name": "",
+            "has_2fa": False,
+            "status": "not_tdata" if tdata is None else "duplicate",
+        })
+    return rows
+
+
+@router.post("/scan")
+async def scan(body: TdataScanIn, db: AsyncSession = Depends(get_db)):
+    root = _resolve_dir(body.source_dir)
+    res = await db.execute(select(Account).order_by(Account.id))
+    accounts = list(res.scalars().all())
+    rows = await asyncio.to_thread(_scan_sync, root, accounts)
+    return {
+        "source_dir": str(root),
+        "folders": rows,
+        "ready": sum(1 for r in rows if r["status"] == "ready"),
+        "no_account": sum(1 for r in rows if r["status"] == "no_account"),
+        "not_tdata": sum(1 for r in rows if r["status"] == "not_tdata"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Build the zip
+# ---------------------------------------------------------------------------
+
+def _build_zip(target: Path, jobs: list[tuple[Account, Path]], passwords: dict[int, str]) -> dict:
+    written: list[dict] = []
+    used: set[str] = set()
+    lines: list[str] = []
+
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for acc, tdata in jobs:
+            phone = norm_phone(acc.phone)
+            if not phone or phone in used:
+                continue
+
+            files = 0
+            for path in sorted(tdata.rglob("*")):
+                if not path.is_file():
+                    continue
+                rel = path.relative_to(tdata).as_posix()
+                zf.write(path, arcname=f"{phone}/{rel}")
+                files += 1
+            if files == 0:
+                continue
+
+            used.add(phone)
+            password = passwords.get(acc.id) or PASSWORD_PLACEHOLDER
+            lines.append(f"{phone}:{password}")
+            written.append({
+                "id": acc.id,
+                "phone": acc.phone,
+                "name": (f"{acc.first_name or ''} {acc.last_name or ''}".strip() or acc.phone),
+                "files": files,
+            })
+
+        zf.writestr("accounts.txt", "\n".join(lines) + ("\n" if lines else ""))
+
+    return {"written": written, "lines": len(lines)}
+
+
+@router.post("/export")
+async def export(body: TdataExportIn, db: AsyncSession = Depends(get_db)):
+    if not body.account_ids:
+        raise HTTPException(400, "Select at least one account")
+
+    root = _resolve_dir(body.source_dir)
+    res = await db.execute(select(Account).where(Account.id.in_(body.account_ids)))
+    by_id = {a.id: a for a in res.scalars().all()}
+    ordered = [by_id[i] for i in body.account_ids if i in by_id]
+    if not ordered:
+        raise HTTPException(400, "None of the selected accounts exist")
+
+    index = await asyncio.to_thread(_index_folders, root)
+
+    jobs: list[tuple[Account, Path]] = []
+    blocked: list[dict] = []
+    missing: list[dict] = []
+    for acc in ordered:
+        if acc.has_2fa:
+            blocked.append({
+                "id": acc.id,
+                "phone": acc.phone,
+                "name": (f"{acc.first_name or ''} {acc.last_name or ''}".strip() or acc.phone),
+                "reason": "2FA is still on",
+            })
+            continue
+        tdata = index.get(norm_phone(acc.phone))
+        if not tdata:
+            missing.append({
+                "id": acc.id,
+                "phone": acc.phone,
+                "name": (f"{acc.first_name or ''} {acc.last_name or ''}".strip() or acc.phone),
+                "reason": "No tdata folder for this phone number",
+            })
+            continue
+        jobs.append((acc, tdata))
+
+    if not jobs:
+        return {
+            "ok": False,
+            "error": "Nothing to export. Fix the blocked/missing rows and try again.",
+            "included": [],
+            "blocked": blocked,
+            "missing": missing,
+            "filename": "",
+            "size": 0,
+        }
+
+    passwords: dict[int, str] = {}
+    if body.include_saved_password:
+        for acc, _ in jobs:
+            saved = await secrets_store.get_2fa(acc.phone)
+            if saved:
+                passwords[acc.id] = saved
+
+    target = export_dir() / f"tg_tdata_{datetime.now():%Y%m%d_%H%M%S}.zip"
+    try:
+        built = await asyncio.to_thread(_build_zip, target, jobs, passwords)
+    except Exception as exc:  # noqa: BLE001 - surface a readable error
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise HTTPException(500, f"Could not build the zip: {str(exc)[:180]}") from exc
+
+    if not built["written"]:
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {
+            "ok": False,
+            "error": "No account could be written. Check that each folder really contains key_datas.",
+            "included": [],
+            "blocked": blocked,
+            "missing": missing,
+            "filename": "",
+            "size": 0,
+        }
+
+    return {
+        "ok": True,
+        "error": "",
+        "filename": target.name,
+        "size": target.stat().st_size,
+        "included": built["written"],
+        "blocked": blocked,
+        "missing": missing,
+        "lines": built["lines"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Built archives
+# ---------------------------------------------------------------------------
+
+def _safe_archive(name: str) -> Path:
+    clean = Path(name or "").name
+    if not clean or clean != name or not clean.lower().endswith(".zip"):
+        raise HTTPException(400, "Invalid file name")
+    path = export_dir() / clean
+    if not path.is_file():
+        raise HTTPException(404, "Archive not found")
+    return path
+
+
+@router.get("/exports")
+async def list_exports():
+    items = []
+    for path in sorted(export_dir().glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True):
+        stat = path.stat()
+        items.append({
+            "name": path.name,
+            "size": stat.st_size,
+            "created_at": datetime.utcfromtimestamp(stat.st_mtime).isoformat(),
+        })
+    return {"items": items}
+
+
+@router.get("/exports/{name}")
+async def download_export(name: str):
+    path = _safe_archive(name)
+    return FileResponse(path, media_type="application/zip", filename=path.name)
+
+
+@router.delete("/exports/{name}")
+async def delete_export(name: str):
+    path = _safe_archive(name)
+    try:
+        path.unlink()
+    except OSError as exc:
+        raise HTTPException(500, f"Could not delete: {exc}") from exc
+    return {"ok": True}

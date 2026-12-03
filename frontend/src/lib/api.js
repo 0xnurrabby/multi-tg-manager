@@ -151,6 +151,8 @@ export const Endpoints = {
 
   // bulk profile/photo stream live progress (NDJSON), same as the other bulk tasks
   bulkProfile: (payload, onEvent) => streamNDJSON('/api/bulk/profile', payload, onEvent),
+  // bio-only bulk edit: same text, a list assigned per account, or clear
+  bulkBio: (payload, onEvent) => streamNDJSON('/api/bulk/bio', payload, onEvent),
   aiProfileEstimate: (accountIds) => api.post('/api/bulk/ai_profiles/estimate', { account_ids: accountIds }),
   bulkAiProfiles: (accountIds, onEvent) => streamNDJSON('/api/bulk/ai_profiles', { account_ids: accountIds }, onEvent),
   bulkPhoto: (ids, files, onEvent) => {
@@ -280,6 +282,15 @@ export const Endpoints = {
     }
     return r.blob()
   },
+
+  // Tdata export workspace: validate a folder of real Telegram Desktop exports
+  // and build the AccsMarket zip (phone folders + accounts.txt).
+  tdataOverview: () => api.get('/api/tdata/overview'),
+  tdataScan: (sourceDir) => api.post('/api/tdata/scan', { source_dir: sourceDir }),
+  tdataExport: (payload) => api.post('/api/tdata/export', payload),
+  tdataExports: () => api.get('/api/tdata/exports'),
+  tdataDownloadUrl: (name) => `/api/tdata/exports/${encodeURIComponent(name)}`,
+  tdataDeleteExport: (name) => api.del(`/api/tdata/exports/${encodeURIComponent(name)}`),
 
   // app auth
   me:     () => api.get('/api/auth-app/me'),

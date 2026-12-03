@@ -16,6 +16,7 @@ import SecurityTab from './tabs/SecurityTab.jsx'
 import UrgentTab from './tabs/UrgentTab.jsx'
 import SellTab from './tabs/SellTab.jsx'
 import OperationsTab from './tabs/OperationsTab.jsx'
+import TdataTab from './tabs/TdataTab.jsx'
 import ReportTab from './tabs/ReportTab.jsx'
 import SettingsTab from './tabs/SettingsTab.jsx'
 
@@ -25,6 +26,7 @@ const TABS = [
   { id: 'urgent',     label: 'Urgent'     },
   { id: 'sell',       label: 'For Sell'   },
   { id: 'operations', label: 'Operations' },
+  { id: 'tdata',      label: 'Tdata'      },
   { id: 'report',     label: 'Report'     },
   { id: 'stats',      label: 'Insights'   },
   { id: 'settings',   label: 'Settings'   },
@@ -319,6 +321,7 @@ export default function App() {
                   {tab === 'urgent'     && <UrgentTab onChange={refreshStats} />}
                   {tab === 'sell'       && <SellTab accounts={accounts} onChange={() => { refreshAccounts(); refreshStats() }} />}
                   {tab === 'operations' && <OperationsTab accounts={accounts} selected={selected} onDone={refreshAccounts} active={operationsTab} onChange={setOperationsTab} />}
+                  {tab === 'tdata'      && <TdataTab accounts={accounts} onDone={() => { refreshAccounts(); refreshStats() }} />}
                   {tab === 'report'     && <ReportTab accounts={accounts} />}
                   {tab === 'settings'   && <SettingsTab />}
                 </>

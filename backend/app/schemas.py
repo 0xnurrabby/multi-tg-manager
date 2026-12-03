@@ -104,6 +104,7 @@ class BulkProfileIn(BaseModel):
     last_name: Optional[str] = None
     username: Optional[str] = None
     bio: Optional[str] = None
+    clear_bio: bool = False      # set the bio to "" instead of skipping it
     append_number: bool = False  # if true: "Name 1", "Name 2", "username1", "username2"
     start_number: int = 1
     # Per-account overrides: {"<account_id>": {"first_name": "...", "last_name": "...", "username": "...", "bio": "..."}}
@@ -433,3 +434,28 @@ class ReportProviderIn(BaseModel):
 class ReportProxyTestIn(BaseModel):
     proxies: list[str] = Field(default_factory=list)
     template: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Tdata export workspace
+# ---------------------------------------------------------------------------
+
+class TdataScanIn(BaseModel):
+    source_dir: str
+
+
+class TdataExportIn(BaseModel):
+    account_ids: list[int]
+    source_dir: str
+    # accounts.txt password column. False writes "-" (no 2FA); True writes the
+    # remembered 2FA password when we still have it.
+    include_saved_password: bool = False
+
+
+class BulkBioIn(BaseModel):
+    account_ids: list[int]
+    # One bio per account, assigned in selection order (cycles when shorter).
+    bios: list[str] = Field(default_factory=list)
+    # Fallback: same bio for every selected account.
+    text: Optional[str] = None
+    clear: bool = False
