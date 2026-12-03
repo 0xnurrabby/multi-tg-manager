@@ -150,7 +150,7 @@ Groups tab → pick the account on the left sidebar → find the group in the li
 Report tab → pick accounts by age / 2FA → paste a target (`@username`, `t.me/...`, or `t.me/channel/123`) → choose the category → add one message per line or `{spintax|variations}` → paste one proxy per account (or a sticky template with `{id}`) → **Test proxy & check IP** → **Start report**. Tick **Dry run** first to verify the warm-up without sending anything. FloodWait puts that account on a 24-hour cooldown, and 3 failures in a row pause the whole queue. Full details: [docs/REPORT_TAB.md](docs/REPORT_TAB.md).
 
 **Sell accounts as tdata**
-Tdata tab → `2FA on` section → select accounts → **Turn off 2FA** → switch to `2FA off` → paste the folder where your Telegram Desktop `tdata` exports live → **Scan folder** → select accounts → **Build zip**. The zip has phone-named folders plus `accounts.txt` (`phone:password`), which is what AccsMarket asks for. The app validates `key_datas` and blocks accounts that still have 2FA on; it never fabricates a tdata folder, because only Telegram Desktop can write that format. Full details: [docs/TDATA_EXPORT.md](docs/TDATA_EXPORT.md).
+Tdata tab → `2FA on` section → select accounts → **Turn off 2FA** → switch to `2FA off` → select accounts → **⚡ Auto-convert** (offline: rebuilds tdata from the stored session key, no login code or Telegram Desktop) → **Build zip**. The zip has phone-named folders plus `accounts.txt` (`phone:password`). You can still point it at a folder of Telegram Desktop exports instead. The app validates `key_datas` and blocks accounts that still have 2FA on. Full details: [docs/TDATA_EXPORT.md](docs/TDATA_EXPORT.md).
 
 ## Where your data lives
 

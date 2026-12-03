@@ -49,6 +49,7 @@ export default function TdataTab({ accounts, onDone }) {
   const [scanning, setScanning] = useState(false)
   const [includeSaved, setIncludeSaved] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [converting, setConverting] = useState(false)
   const [exportResult, setExportResult] = useState(null)
 
   const [archives, setArchives] = useState([])
@@ -153,6 +154,53 @@ export default function TdataTab({ accounts, onDone }) {
     onDone?.()
   }
 
+  async function autoConvert() {
+    if (!ids.length) return toast.error('Select accounts first')
+    if (!confirm(
+      `Convert ${ids.length} account session(s) to tdata?\n\n` +
+      'Offline: no login code and no Telegram Desktop needed. ' +
+      'The folders are written inside the app and filled into the path below.',
+    )) return
+
+    setConverting(true)
+    let sourceFromServer = ''
+    try {
+      await run(`Convert to tdata (${ids.length})`, (onEvent) =>
+        Endpoints.tdataConvert(ids, (evt) => {
+          if (evt.type === 'done' && evt.source_dir) sourceFromServer = evt.source_dir
+          onEvent(evt)
+        }))
+    } finally {
+      setConverting(false)
+    }
+
+    if (!sourceFromServer) return
+    setSourceDir(sourceFromServer)
+    setScan(null)
+    setExportResult(null)
+    try {
+      const result = await Endpoints.tdataScan(sourceFromServer)
+      setScan(result)
+      if (result.ready) toast.success(`${result.ready} tdata folder(s) ready - press Build zip`)
+      else toast.error('Converted, but no folder matched an account')
+    } catch (error) {
+      toast.error(error.message)
+    }
+    onDone?.()
+  }
+
+  async function clearConverted() {
+    if (!confirm('Delete every converted tdata folder inside the app?')) return
+    try {
+      await Endpoints.tdataClearSource()
+      setScan(null)
+      setExportResult(null)
+      toast.success('Converted folder cleared')
+    } catch (error) {
+      toast.error(error.message)
+    }
+  }
+
   async function scanFolder() {
     if (!sourceDir.trim()) return toast.error('Paste the folder that holds your tdata folders')
     setScanning(true)
@@ -226,10 +274,11 @@ export default function TdataTab({ accounts, onDone }) {
         </div>
 
         <div className="nb-note nb-note-info px-3 py-2 mt-4 text-[11px] leading-5">
-          <b>How tdata is made:</b> open Telegram Desktop for an account (the login code arrives
-          in its existing session, no SMS), close the app, then point this tab at the folder that
-          contains those <code>tdata</code> folders. The zip is built here, but the tdata itself
-          always comes from Telegram Desktop - that is the only app that can write the format.
+          <b>Fast path:</b> select accounts and press <b>Auto-convert</b> - tdata is rebuilt offline
+          from the saved session key (no login code, no Telegram Desktop). <b>Manual path:</b> open
+          Telegram Desktop for an account, close it, copy its <code>tdata</code> folder into a
+          phone-named folder and point this tab at it. Either way the folders are validated before
+          anything is zipped.
         </div>
       </section>
 
@@ -395,7 +444,25 @@ export default function TdataTab({ accounts, onDone }) {
             <div className="micro-label">Build zip</div>
             <h2 className="display-title text-[20px] mt-1">AccsMarket bundle</h2>
 
-            <label className="block text-[10px] text-muted mt-3">
+            <button
+              className="nb-btn-pri mt-3 w-full"
+              onClick={autoConvert}
+              disabled={!ids.length || converting}
+            >
+              {converting ? 'Converting…' : `⚡ Auto-convert ${ids.length} → tdata`}
+            </button>
+            <div className="text-[10px] text-muted mt-1 leading-4">
+              Offline conversion from the saved session key. No login code, no Telegram Desktop.
+              Output goes into the app and fills the folder below automatically.
+            </div>
+            <div className="text-[10px] text-brand-warn mt-1 leading-4">
+              The folder keeps this app's own session key, so remove the account from the manager
+              once it is sold - otherwise you and the buyer share one login.
+            </div>
+
+            <div className="micro-label mt-4 mb-1">or use a folder you exported yourself</div>
+
+            <label className="block text-[10px] text-muted mt-1">
               Folder with your tdata exports
               <input
                 className="nb-input !py-1 text-[11px] mt-0.5 font-mono"
@@ -407,6 +474,9 @@ export default function TdataTab({ accounts, onDone }) {
             <div className="flex gap-2 mt-2">
               <button className="nb-btn !py-1.5 !px-3 text-xs flex-1" onClick={scanFolder} disabled={scanning}>
                 {scanning ? 'Scanning…' : 'Scan folder'}
+              </button>
+              <button className="nb-btn !py-1.5 !px-3 text-xs" onClick={clearConverted} disabled={converting}>
+                Clear converted
               </button>
             </div>
 

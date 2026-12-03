@@ -286,6 +286,8 @@ export const Endpoints = {
   // Tdata export workspace: validate a folder of real Telegram Desktop exports
   // and build the AccsMarket zip (phone folders + accounts.txt).
   tdataOverview: () => api.get('/api/tdata/overview'),
+  tdataConvert: (ids, onEvent) => streamNDJSON('/api/tdata/convert', { account_ids: ids }, onEvent),
+  tdataClearSource: () => api.del('/api/tdata/source'),
   tdataScan: (sourceDir) => api.post('/api/tdata/scan', { source_dir: sourceDir }),
   tdataExport: (payload) => api.post('/api/tdata/export', payload),
   tdataExports: () => api.get('/api/tdata/exports'),

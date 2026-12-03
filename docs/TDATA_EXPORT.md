@@ -3,17 +3,37 @@
 The **Tdata** tab turns your account list into sale-ready bundles without ever
 inventing account data.
 
-## Why the app cannot create tdata itself
+## Two ways to get tdata
 
-`tdata` is Telegram Desktop's own encrypted session format (`key_datas` plus the
-local key folder). Telegram has no API and no library that writes it from a
-Telethon `.session`. Only Telegram Desktop can produce a valid folder, so this
-tab **validates and packages** real exports instead of faking them.
+1. **Fast path** — *Auto-convert* rebuilds the folder offline from the stored
+   Telethon session with `tgconvertor`. No Telegram Desktop, no login code, no
+   SMS. It reuses the account's existing auth key, so the result is a real,
+   working tdata folder.
+2. **Manual path** — export the folder from Telegram Desktop and point the tab
+   at it.
 
-If the zip contained a hand-made `key_datas`, the buyer would unzip it, fail to
-log in, and open a dispute. That is why nothing is generated here.
+Both end in the same validated zip. Nothing is hand-written: if `key_datas`
+were faked, the buyer would fail to log in and open a dispute.
 
-## Workflow
+## Fast path
+
+1. Make sure the account has connected at least once so its Telegram user id is
+   known (the converter needs it).
+2. Tdata tab → `2FA off` tab (or any tab, 2FA is not required for conversion)
+   → select accounts → **⚡ Auto-convert**.
+3. The folders land in `backend/sessions/tdata_exports/source/<phone>/tdata/`
+   and the source path fills in automatically.
+4. Press **Build zip**.
+
+Notes:
+
+- Conversion is offline and only reads the session's auth key.
+- The folder holds **the same key this app uses**. After a sale, remove the
+  account from the manager, otherwise you and the buyer share one login.
+- **Clear converted** wipes that source folder.
+- Requires `tgconvertor[tdata]` (already in `backend/requirements.txt`).
+
+## Manual path
 
 1. **Turn 2FA off** on the accounts you want to sell (Tdata → `2FA on` tab →
    select → *Turn off 2FA*). AccsMarket requires Telegram accounts without 2FA.
@@ -105,6 +125,8 @@ A tdata folder is a live Telegram login. Treat every zip like a password:
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/tdata/overview` | Counts + per-account age/2FA state |
+| POST | `/api/tdata/convert` | Offline session → tdata (NDJSON progress) |
+| DELETE | `/api/tdata/source` | Wipe the converted source folder |
 | POST | `/api/tdata/scan` | Validate a source folder |
 | POST | `/api/tdata/export` | Build the zip |
 | GET | `/api/tdata/exports` | List built archives |

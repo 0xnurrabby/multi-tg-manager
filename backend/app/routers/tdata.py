@@ -16,13 +16,17 @@ deleted from the Tdata tab. Nothing here touches a live Telegram session.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+import shutil
+import sqlite3
+import tempfile
 import zipfile
 from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,7 +34,7 @@ from .. import secrets_store
 from ..config import settings
 from ..db import get_db
 from ..models import Account
-from ..schemas import TdataExportIn, TdataScanIn
+from ..schemas import TdataConvertIn, TdataExportIn, TdataScanIn
 
 router = APIRouter(prefix="/api/tdata", tags=["tdata"])
 
@@ -359,6 +363,155 @@ async def export(body: TdataExportIn, db: AsyncSession = Depends(get_db)):
         "missing": missing,
         "lines": built["lines"],
     }
+
+
+# ---------------------------------------------------------------------------
+# Offline session -> tdata conversion
+# ---------------------------------------------------------------------------
+
+CONVERT_SOURCE_DIRNAME = "source"
+
+
+def _source_dir() -> Path:
+    path = export_dir() / CONVERT_SOURCE_DIRNAME
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _clone_session(src: Path, dst: Path) -> None:
+    """Copy a Telethon SQLite session safely, even while the app holds it open.
+
+    The copy is normalised before conversion: Telethon leaves ``takeout_id`` as
+    an empty BLOB, which TGConvertor rejects.
+    """
+    src_con = sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True)
+    dst_con = sqlite3.connect(dst)
+    try:
+        src_con.backup(dst_con)
+        dst_con.execute("UPDATE sessions SET takeout_id = 0")
+        dst_con.commit()
+    finally:
+        dst_con.close()
+        src_con.close()
+
+
+async def _convert_one(acc: Account, out_root: Path) -> dict:
+    """Turn one account's Telethon session into a tdata folder (offline)."""
+    from ..tg_manager import manager
+
+    phone = norm_phone(acc.phone)
+    if not phone:
+        raise ValueError("Account has no usable phone number")
+
+    user_id = acc.tg_user_id
+    if not user_id:
+        cli = manager.get(acc.id)
+        if cli:
+            try:
+                me = await cli.get_me()
+                user_id = getattr(me, "id", None)
+            except Exception:  # noqa: BLE001 - fall through to the clear error
+                user_id = None
+    if not user_id:
+        raise ValueError("Telegram user id is unknown - connect this account once first")
+
+    src = Path(manager.session_path_for_account(acc) + ".session")
+    if not src.exists():
+        raise ValueError("Session file not found on disk")
+
+    try:
+        from TGConvertor import convert
+        from opentele2.td import TDesktop
+    except ImportError as exc:
+        raise ValueError(
+            "tgconvertor is not installed. Run: pip install \"tgconvertor[tdata]\""
+        ) from exc
+
+    target = out_root / phone / "tdata"
+    if target.parent.exists():
+        shutil.rmtree(target.parent, ignore_errors=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    work = Path(tempfile.mkdtemp(prefix="tdata_conv_"))
+    try:
+        patched = work / "session.session"
+        await asyncio.to_thread(_clone_session, src, patched)
+        await convert(patched, "telethon", "tdata", str(target), user_id=int(user_id))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    if not (target / "key_datas").is_file():
+        raise ValueError("The converter produced no key_datas")
+
+    tdesk = await asyncio.to_thread(TDesktop, str(target))
+    if not tdesk.isLoaded():
+        raise ValueError("The converted tdata does not load")
+    if not (getattr(tdesk, "accounts", None) or []):
+        raise ValueError("The converted tdata has no account")
+
+    return {"phone": phone, "user_id": int(user_id), "path": str(target)}
+
+
+@router.post("/convert")
+async def convert_sessions(body: TdataConvertIn, db: AsyncSession = Depends(get_db)):
+    """Offline: rebuild tdata from the stored sessions (no login, no code)."""
+    if not body.account_ids:
+        raise HTTPException(400, "Select at least one account")
+
+    res = await db.execute(select(Account).where(Account.id.in_(body.account_ids)))
+    by_id = {a.id: a for a in res.scalars().all()}
+    ordered = [by_id[i] for i in body.account_ids if i in by_id]
+    if not ordered:
+        raise HTTPException(400, "None of the selected accounts exist")
+
+    out_root = _source_dir()
+    total = len(ordered)
+
+    async def gen():
+        done = failed = 0
+        for index, acc in enumerate(ordered, start=1):
+            name = f"{acc.first_name or ''} {acc.last_name or ''}".strip() or acc.phone
+            try:
+                await _convert_one(acc, out_root)
+                done += 1
+                status, detail = "ok", "tdata ready"
+            except Exception as exc:  # noqa: BLE001 - one account must not stop the run
+                failed += 1
+                status, detail = "failed", str(exc)[:180]
+            yield json.dumps({
+                "type": "progress",
+                "total": total,
+                "current": index,
+                "success": done,
+                "failed": failed,
+                "skipped": 0,
+                "pending": total - index,
+                "account_id": acc.id,
+                "account_name": name,
+                "status": status,
+                "detail": detail,
+            }) + "\n"
+
+        yield json.dumps({
+            "type": "done",
+            "total": total,
+            "success": done,
+            "failed": failed,
+            "skipped": 0,
+            "pending": 0,
+            # absolute: the UI feeds this straight back into scan/export
+            "source_dir": str(out_root.resolve()),
+        }) + "\n"
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+@router.delete("/source")
+async def clear_source():
+    root = export_dir() / CONVERT_SOURCE_DIRNAME
+    if root.exists():
+        shutil.rmtree(root, ignore_errors=True)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------

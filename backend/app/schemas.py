@@ -444,6 +444,10 @@ class TdataScanIn(BaseModel):
     source_dir: str
 
 
+class TdataConvertIn(BaseModel):
+    account_ids: list[int]
+
+
 class TdataExportIn(BaseModel):
     account_ids: list[int]
     source_dir: str
