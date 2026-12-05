@@ -287,6 +287,8 @@ export const Endpoints = {
   starsScan: (ids, onEvent) => streamNDJSON('/api/stars/scan', { account_ids: ids }, onEvent),
   starsSend: (ids, postLink, onEvent) =>
     streamNDJSON('/api/stars/send', { account_ids: ids, post_link: postLink }, onEvent),
+  starsConvertGifts: (ids, onEvent) =>
+    streamNDJSON('/api/stars/convert-gifts', { account_ids: ids }, onEvent),
 
   // Tdata export workspace: validate a folder of real Telegram Desktop exports
   // and build the AccsMarket zip (phone folders + accounts.txt).

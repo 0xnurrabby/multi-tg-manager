@@ -92,6 +92,7 @@ export default function DashboardTab({ stats, accounts, onSelect, onOpenAlert, o
   const onlineCount = accounts.filter((a) => a.is_online).length
   const disconnected = Math.max(stats.total - stats.connected - stats.banned, 0)
   const totalStars = accounts.reduce((sum, a) => sum + (a.stars_balance || 0), 0)
+  const totalGifts = accounts.reduce((sum, a) => sum + (a.gifts_stars || 0), 0)
   const starAccounts = accounts.filter((a) => (a.stars_balance || 0) > 0).length
 
   return (
@@ -140,7 +141,9 @@ export default function DashboardTab({ stats, accounts, onSelect, onOpenAlert, o
         <div className="min-w-0">
           <div className="micro-label">Telegram Stars</div>
           <div className="text-[12px] text-muted mt-1 truncate">
-            Total across all accounts · {starAccounts} account(s) hold stars · tap to open
+            {starAccounts} account(s) with stars
+            {totalGifts > 0 ? ` · 🎁 ${totalGifts.toLocaleString()} ★ in gifts` : ''}
+            {' '}· tap to open
           </div>
         </div>
         <div className="ml-auto display-title text-[30px] tabular-nums shrink-0">

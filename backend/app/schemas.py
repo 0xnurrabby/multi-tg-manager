@@ -26,6 +26,10 @@ class AccountOut(BaseModel):
     # Cached Telegram Stars balance (payments.GetStarsStatus).
     stars_balance: int = 0
     stars_checked_at: Optional[datetime] = None
+    # Cached star gifts and their convertible value (payments.GetSavedStarGifts).
+    gifts_count: int = 0
+    gifts_stars: int = 0
+    gifts_checked_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -39,6 +43,10 @@ class StarsScanIn(BaseModel):
 class StarsSendIn(BaseModel):
     account_ids: list[int]
     post_link: str
+
+
+class StarsGiftConvertIn(BaseModel):
+    account_ids: list[int]
 
 
 class GoneAccountOut(BaseModel):

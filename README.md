@@ -116,10 +116,12 @@ Every account you've added. Click one to select it. Each row has:
 
 ### Telegram Stars
 The dashboard shows the total Star balance of every account (cached from
-`payments.GetStarsStatus`). Click the card to see each account's balance, rescan,
-and send one paid reaction per selected account to a channel post. Telegram has
-no "send any amount" call: a paid reaction costs whatever the channel charges,
-and it only works where the channel enabled paid reactions.
+`payments.GetStarsStatus`), plus the value of the star gifts they hold
+(`payments.GetSavedStarGifts`). Click the card to see each account's balance and
+gifts, rescan, convert convertible gifts into stars in one run, and send one
+paid reaction per selected account to a channel post. Unique gifts cannot be
+converted. Telegram has no "send any amount" call: a paid reaction costs whatever
+the channel charges, and it only works where the channel enabled paid reactions.
 
 ### Top bar
 - Quick counts: total / connected / banned / 2FA / unread alerts

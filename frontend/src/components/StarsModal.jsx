@@ -23,8 +23,12 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
     () => accounts.reduce((sum, a) => sum + (a.stars_balance || 0), 0),
     [accounts],
   )
+  const giftTotal = useMemo(
+    () => accounts.reduce((sum, a) => sum + (a.gifts_stars || 0), 0),
+    [accounts],
+  )
   const withStars = useMemo(
-    () => accounts.filter((a) => (a.stars_balance || 0) > 0),
+    () => accounts.filter((a) => (a.stars_balance || 0) > 0 || (a.gifts_stars || 0) > 0),
     [accounts],
   )
 
@@ -40,11 +44,12 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
       .slice(0, 300)
   }, [accounts, query, withStars])
 
-  const selectedTotal = useMemo(
-    () => accounts.filter((a) => ids.includes(a.id))
-      .reduce((sum, a) => sum + (a.stars_balance || 0), 0),
+  const selected = useMemo(
+    () => accounts.filter((a) => ids.includes(a.id)),
     [accounts, ids],
   )
+  const selectedTotal = selected.reduce((sum, a) => sum + (a.stars_balance || 0), 0)
+  const selectedGifts = selected.reduce((sum, a) => sum + (a.gifts_stars || 0), 0)
 
   function toggle(id) {
     setIds((arr) => (arr.includes(id) ? arr.filter((x) => x !== id) : [...arr, id]))
@@ -54,6 +59,23 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
     setBusy(true)
     try {
       await run('Scan star balances', (onEvent) => Endpoints.starsScan([], onEvent))
+      onRefresh?.()
+    } catch (error) {
+      toast.error(error.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function convertGifts() {
+    if (!ids.length) return toast.error('Select at least one account')
+    if (!confirm(
+      `Convert every convertible gift on ${ids.length} account(s) into stars?\n\n` +
+      'Unique gifts cannot be converted and are skipped. This cannot be undone.',
+    )) return
+    setBusy(true)
+    try {
+      await run(`Convert gifts (${ids.length})`, (onEvent) => Endpoints.starsConvertGifts(ids, onEvent))
       onRefresh?.()
     } catch (error) {
       toast.error(error.message)
@@ -91,12 +113,23 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
               {total.toLocaleString()} <span className="text-muted text-[15px]">stars in total</span>
             </h2>
             <div className="text-[11px] text-muted mt-1">
-              {withStars.length} account(s) hold stars · cached from the last scan
+              {withStars.length} account(s) hold stars or gifts · cached from the last scan
+            </div>
+            <div className="text-[11px] mt-1">
+              <span className="nb-badge bg-brand-ok text-black">🎁 {giftTotal.toLocaleString()} ★ in gifts</span>
             </div>
           </div>
-          <div className="flex gap-2">
+          <div className="flex gap-2 flex-wrap justify-end">
             <button className="nb-btn !py-1.5 !px-3 text-xs" onClick={scanAll} disabled={busy}>
               {busy ? 'Working…' : 'Scan balances'}
+            </button>
+            <button
+              className="nb-btn-pri !py-1.5 !px-3 text-xs"
+              onClick={convertGifts}
+              disabled={busy || !ids.length}
+              title="Convert every convertible gift on the selected accounts"
+            >
+              Convert gifts{ids.length ? ` (${ids.length})` : ''}
             </button>
             <button className="nb-btn !py-1.5 !px-3 text-xs" onClick={onClose}>Close</button>
           </div>
@@ -126,6 +159,14 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
                   {a.phone}{a.username ? ` · @${a.username}` : ''}
                 </div>
               </div>
+              {!!a.gifts_stars && (
+                <span
+                  className="nb-badge bg-brand-warn text-black shrink-0"
+                  title={`${a.gifts_count || 0} gift(s)`}
+                >
+                  🎁 {a.gifts_stars.toLocaleString()}★
+                </span>
+              )}
               <span
                 className={
                   'nb-badge text-black shrink-0 ' +
@@ -145,7 +186,10 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
 
         <div className="border-t border-[color:var(--hairline)] mt-3 pt-3 shrink-0">
           <div className="flex items-center justify-between text-[11px] text-muted mb-2">
-            <span>{ids.length} selected · {selectedTotal.toLocaleString()} ★</span>
+            <span>
+              {ids.length} selected · {selectedTotal.toLocaleString()} ★
+              {selectedGifts > 0 ? ` + 🎁 ${selectedGifts.toLocaleString()}★` : ''}
+            </span>
             {ids.length > 0 && (
               <button className="nb-btn !py-0.5 !px-2 text-[10px]" onClick={() => setIds([])}>
                 Clear

@@ -9,6 +9,7 @@ how many stars one reaction costs, so the app cannot choose an amount.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -16,12 +17,16 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telethon.tl.functions.messages import SendReactionRequest
-from telethon.tl.functions.payments import GetStarsStatusRequest
-from telethon.tl.types import InputPeerSelf, ReactionPaid
+from telethon.tl.functions.payments import (
+    ConvertStarGiftRequest,
+    GetSavedStarGiftsRequest,
+    GetStarsStatusRequest,
+)
+from telethon.tl.types import InputPeerSelf, InputSavedStarGiftUser, ReactionPaid
 
 from ..db import AsyncSessionLocal, get_db
 from ..models import Account
-from ..schemas import StarsScanIn, StarsSendIn
+from ..schemas import StarsGiftConvertIn, StarsScanIn, StarsSendIn
 from ..utils import bulk_stream
 from .messaging import _parse_post_link
 
@@ -39,13 +44,45 @@ def _balance_of(status) -> int:
     return max(0, int(amount or 0))
 
 
-async def _save_balance(account_id: int, amount: int) -> None:
+async def _save_stats(
+    account_id: int,
+    amount: int | None = None,
+    gifts_count: int | None = None,
+    gifts_stars: int | None = None,
+) -> None:
     async with AsyncSessionLocal() as session:
         acc = await session.get(Account, account_id)
-        if acc:
+        if not acc:
+            return
+        now = datetime.utcnow()
+        if amount is not None:
             acc.stars_balance = amount
-            acc.stars_checked_at = datetime.utcnow()
-            await session.commit()
+            acc.stars_checked_at = now
+        if gifts_count is not None:
+            acc.gifts_count = gifts_count
+            acc.gifts_stars = gifts_stars or 0
+            acc.gifts_checked_at = now
+        await session.commit()
+
+
+async def _saved_gifts(cli, max_items: int = 300) -> list:
+    """Every saved star gift of the current account (paged)."""
+    gifts: list = []
+    offset = ""
+    while True:
+        result = await cli(GetSavedStarGiftsRequest(
+            peer=InputPeerSelf(), offset=offset, limit=50,
+        ))
+        batch = list(result.gifts or [])
+        gifts.extend(batch)
+        offset = result.next_offset or ""
+        if not offset or not batch or len(gifts) >= max_items:
+            break
+    return gifts
+
+
+def _gift_value(gifts: list) -> int:
+    return sum(int(getattr(g, "convert_stars", 0) or 0) for g in gifts)
 
 
 @router.post("/scan")
@@ -69,8 +106,64 @@ async def scan(body: StarsScanIn, db: AsyncSession = Depends(get_db)):
     async def _do(cli, aid):
         status = await cli(GetStarsStatusRequest(peer=InputPeerSelf()))
         amount = _balance_of(status)
-        await _save_balance(aid, amount)
-        return "ok", f"{amount} stars"
+        gifts = await _saved_gifts(cli)
+        value = _gift_value(gifts)
+        await _save_stats(aid, amount=amount, gifts_count=len(gifts), gifts_stars=value)
+        return "ok", f"{amount} stars · {len(gifts)} gift(s) ({value}★)"
+
+    return StreamingResponse(bulk_stream(accounts, _do), media_type="application/x-ndjson")
+
+
+@router.post("/convert-gifts")
+async def convert_gifts(body: StarsGiftConvertIn, db: AsyncSession = Depends(get_db)):
+    """Convert every convertible saved gift on the selected accounts into stars."""
+    if not body.account_ids:
+        raise HTTPException(400, "Select at least one account")
+
+    res = await db.execute(select(Account).where(Account.id.in_(body.account_ids)))
+    rows = list(res.scalars().all())
+    if not rows:
+        raise HTTPException(400, "None of the selected accounts exist")
+
+    accounts = [
+        (a.id, a.phone, (f"{a.first_name or ''} {a.last_name or ''}".strip() or a.phone))
+        for a in rows
+    ]
+
+    async def _do(cli, aid):
+        gifts = await _saved_gifts(cli)
+        converted = 0
+        earned = 0
+        skipped = 0
+        for gift in gifts:
+            stars = int(getattr(gift, "convert_stars", 0) or 0)
+            msg_id = getattr(gift, "msg_id", None)
+            if stars <= 0 or not msg_id:
+                skipped += 1
+                continue
+            try:
+                await cli(ConvertStarGiftRequest(stargift=InputSavedStarGiftUser(msg_id=msg_id)))
+                converted += 1
+                earned += stars
+            except Exception:  # noqa: BLE001 - keep the rest going
+                skipped += 1
+            await asyncio.sleep(0.25)
+
+        if converted == 0:
+            raise ValueError(
+                f"Nothing to convert ({skipped} gift(s) cannot become stars, e.g. unique gifts)"
+            )
+
+        status = await cli(GetStarsStatusRequest(peer=InputPeerSelf()))
+        amount = _balance_of(status)
+        remaining = await _saved_gifts(cli)
+        await _save_stats(
+            aid,
+            amount=amount,
+            gifts_count=len(remaining),
+            gifts_stars=_gift_value(remaining),
+        )
+        return "ok", f"{converted} gift(s) → {earned}★ (balance {amount})"
 
     return StreamingResponse(bulk_stream(accounts, _do), media_type="application/x-ndjson")
 
