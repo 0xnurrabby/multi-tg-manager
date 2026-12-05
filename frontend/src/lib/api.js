@@ -290,6 +290,9 @@ export const Endpoints = {
   tdataClearSource: () => api.del('/api/tdata/source'),
   tdataScan: (sourceDir) => api.post('/api/tdata/scan', { source_dir: sourceDir }),
   tdataExport: (payload) => api.post('/api/tdata/export', payload),
+  tdataPublish: (ids, sourceDir, onEvent) =>
+    streamNDJSON('/api/tdata/publish', { account_ids: ids, source_dir: sourceDir }, onEvent),
+  tdataSupplyUrl: (name) => `/api/tdata/supply/${encodeURIComponent(name)}`,
   tdataExports: () => api.get('/api/tdata/exports'),
   tdataDownloadUrl: (name) => `/api/tdata/exports/${encodeURIComponent(name)}`,
   tdataDeleteExport: (name) => api.del(`/api/tdata/exports/${encodeURIComponent(name)}`),

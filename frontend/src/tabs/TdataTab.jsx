@@ -53,6 +53,8 @@ export default function TdataTab({ accounts, onDone }) {
   const [exporting, setExporting] = useState(false)
   const [converting, setConverting] = useState(false)
   const [exportResult, setExportResult] = useState(null)
+  const [publishing, setPublishing] = useState(false)
+  const [publishResult, setPublishResult] = useState(null)
 
   const [archives, setArchives] = useState([])
 
@@ -189,6 +191,46 @@ export default function TdataTab({ accounts, onDone }) {
       toast.error(error.message)
     }
     onDone?.()
+  }
+
+  async function publishToCatbox() {
+    if (!ids.length) return toast.error('Select accounts first')
+    if (!sourceDir.trim()) return toast.error('Build or scan the tdata folder first')
+    if (!confirm(
+      `Upload ${ids.length} separate zip(s) to catbox.moe?\n\n` +
+      'Each link is a live login: anyone who gets it can use that account. ' +
+      'Keep the links private and delete the files after the sale.',
+    )) return
+
+    setPublishing(true)
+    setPublishResult(null)
+    let doneEvent = null
+    try {
+      await run(`Upload to catbox (${ids.length})`, (onEvent) =>
+        Endpoints.tdataPublish(ids, sourceDir.trim(), (evt) => {
+          if (evt.type === 'done') doneEvent = evt
+          onEvent(evt)
+        }))
+    } finally {
+      setPublishing(false)
+    }
+
+    if (doneEvent) {
+      setPublishResult(doneEvent)
+      if (doneEvent.success) toast.success(`${doneEvent.success} link(s) ready`)
+      if (doneEvent.failed) toast.error(`${doneEvent.failed} upload(s) failed`)
+    }
+  }
+
+  async function copyLinks() {
+    const text = (publishResult?.items || []).map((row) => row.url).join('\n')
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      toast.success('All links copied')
+    } catch {
+      toast.error('Copy failed - select the text and copy manually')
+    }
   }
 
   async function clearConverted() {
@@ -588,6 +630,72 @@ export default function TdataTab({ accounts, onDone }) {
               exist inside, 2FA must be off, and <code>accounts.txt</code> uses
               <code> phone:password</code> with a colon.
             </div>
+          </section>
+
+          <section className="nb-card p-5">
+            <div className="micro-label">Publish</div>
+            <h2 className="display-title text-[20px] mt-1">Upload to catbox.moe</h2>
+            <p className="text-[11px] text-muted mt-2 leading-5">
+              Builds one zip per selected account and uploads each one. You get a text file with
+              one direct link per line, ready to paste into the AccsMarket supply box.
+            </p>
+            <button
+              className="nb-btn-pri mt-3 w-full"
+              onClick={publishToCatbox}
+              disabled={!ids.length || publishing || side === 'on'}
+            >
+              {publishing ? 'Uploading…' : `☁ Upload ${ids.length} account(s)`}
+            </button>
+            {side === 'on' && (
+              <div className="text-[10px] text-brand-warn mt-1">Switch to the 2FA off tab first.</div>
+            )}
+
+            {publishResult && (
+              <div className="mt-3">
+                <div className="flex gap-2 flex-wrap text-[11px]">
+                  <span className="nb-badge bg-brand-ok text-black">{publishResult.success} uploaded</span>
+                  {!!publishResult.failed && (
+                    <span className="nb-badge bg-brand-err text-black">{publishResult.failed} failed</span>
+                  )}
+                </div>
+
+                {!!publishResult.items?.length && (
+                  <>
+                    <textarea
+                      readOnly
+                      className="nb-input font-mono text-[10px] mt-2"
+                      rows={5}
+                      value={publishResult.items.map((row) => row.url).join('\n')}
+                      onFocus={(e) => e.target.select()}
+                    />
+                    <div className="flex gap-2 mt-2 flex-wrap">
+                      <button className="nb-btn !py-1 !px-2 text-[11px]" onClick={copyLinks}>
+                        Copy all links
+                      </button>
+                      {publishResult.supply && (
+                        <a
+                          className="nb-btn !py-1 !px-2 text-[11px]"
+                          href={Endpoints.tdataSupplyUrl(publishResult.supply)}
+                        >
+                          Download supply.txt
+                        </a>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {!!publishResult.blocked?.length && (
+                  <div className="text-[10px] text-brand-err mt-1">
+                    {publishResult.blocked.length} blocked (2FA on)
+                  </div>
+                )}
+                {!!publishResult.missing?.length && (
+                  <div className="text-[10px] text-brand-warn mt-1">
+                    {publishResult.missing.length} missing tdata folder
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           <section className="nb-card p-5">

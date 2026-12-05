@@ -448,6 +448,11 @@ class TdataConvertIn(BaseModel):
     account_ids: list[int]
 
 
+class TdataPublishIn(BaseModel):
+    account_ids: list[int]
+    source_dir: str
+
+
 class TdataExportIn(BaseModel):
     account_ids: list[int]
     source_dir: str

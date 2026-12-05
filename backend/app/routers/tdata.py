@@ -35,7 +35,7 @@ from .. import secrets_store
 from ..config import settings
 from ..db import get_db
 from ..models import Account
-from ..schemas import TdataConvertIn, TdataExportIn, TdataScanIn
+from ..schemas import TdataConvertIn, TdataExportIn, TdataPublishIn, TdataScanIn
 
 router = APIRouter(prefix="/api/tdata", tags=["tdata"])
 
@@ -308,15 +308,16 @@ def _build_per_account(target: Path, jobs: list[tuple[Account, Path]], passwords
     return {"written": written, "lines": len(written)}
 
 
-@router.post("/export")
-async def export(body: TdataExportIn, db: AsyncSession = Depends(get_db)):
-    if not body.account_ids:
-        raise HTTPException(400, "Select at least one account")
-
-    root = _resolve_dir(body.source_dir)
-    res = await db.execute(select(Account).where(Account.id.in_(body.account_ids)))
+async def _prepare_jobs(
+    db: AsyncSession,
+    account_ids: list[int],
+    source_dir: str,
+) -> tuple[list[Account], list[tuple[Account, Path]], list[dict], list[dict]]:
+    """Resolve selected accounts to tdata folders, splitting out blocked/missing."""
+    root = _resolve_dir(source_dir)
+    res = await db.execute(select(Account).where(Account.id.in_(account_ids)))
     by_id = {a.id: a for a in res.scalars().all()}
-    ordered = [by_id[i] for i in body.account_ids if i in by_id]
+    ordered = [by_id[i] for i in account_ids if i in by_id]
     if not ordered:
         raise HTTPException(400, "None of the selected accounts exist")
 
@@ -326,24 +327,30 @@ async def export(body: TdataExportIn, db: AsyncSession = Depends(get_db)):
     blocked: list[dict] = []
     missing: list[dict] = []
     for acc in ordered:
+        name = f"{acc.first_name or ''} {acc.last_name or ''}".strip() or acc.phone
         if acc.has_2fa:
             blocked.append({
-                "id": acc.id,
-                "phone": acc.phone,
-                "name": (f"{acc.first_name or ''} {acc.last_name or ''}".strip() or acc.phone),
+                "id": acc.id, "phone": acc.phone, "name": name,
                 "reason": "2FA is still on",
             })
             continue
         tdata = index.get(norm_phone(acc.phone))
         if not tdata:
             missing.append({
-                "id": acc.id,
-                "phone": acc.phone,
-                "name": (f"{acc.first_name or ''} {acc.last_name or ''}".strip() or acc.phone),
+                "id": acc.id, "phone": acc.phone, "name": name,
                 "reason": "No tdata folder for this phone number",
             })
             continue
         jobs.append((acc, tdata))
+    return ordered, jobs, blocked, missing
+
+
+@router.post("/export")
+async def export(body: TdataExportIn, db: AsyncSession = Depends(get_db)):
+    if not body.account_ids:
+        raise HTTPException(400, "Select at least one account")
+
+    _, jobs, blocked, missing = await _prepare_jobs(db, body.account_ids, body.source_dir)
 
     if not jobs:
         return {
@@ -401,6 +408,136 @@ async def export(body: TdataExportIn, db: AsyncSession = Depends(get_db)):
         "lines": built["lines"],
         "per_account": bool(body.per_account),
     }
+
+
+# ---------------------------------------------------------------------------
+# Publish: one archive per account on catbox, one link per line
+# ---------------------------------------------------------------------------
+
+CATBOX_ENDPOINT = "https://catbox.moe/user/api.php"
+
+
+def _account_zip_bytes(phone: str, tdata: Path) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as inner:
+        for path in sorted(tdata.rglob("*")):
+            if path.is_file():
+                inner.write(path, arcname=f"{phone}/{path.relative_to(tdata).as_posix()}")
+    return buf.getvalue()
+
+
+async def _catbox_upload(name: str, data: bytes) -> str:
+    import httpx
+
+    last = ""
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(timeout=120) as client:
+                res = await client.post(
+                    CATBOX_ENDPOINT,
+                    data={"reqtype": "fileupload"},
+                    files={"fileToUpload": (name, data, "application/zip")},
+                )
+            text = (res.text or "").strip()
+            if res.status_code == 200 and text.startswith("http"):
+                return text
+            last = f"{res.status_code} {text[:120]}"
+        except Exception as exc:  # noqa: BLE001 - retried below
+            last = str(exc)[:120]
+        await asyncio.sleep(1.5 * (attempt + 1))
+    raise ValueError(last or "catbox upload failed")
+
+
+@router.post("/publish")
+async def publish(body: TdataPublishIn, db: AsyncSession = Depends(get_db)):
+    """Upload one zip per account to catbox and write a lines-of-links file."""
+    if not body.account_ids:
+        raise HTTPException(400, "Select at least one account")
+
+    _, jobs, blocked, missing = await _prepare_jobs(db, body.account_ids, body.source_dir)
+    if not jobs:
+        return {
+            "ok": False,
+            "error": "Nothing to publish. Fix the blocked/missing rows and try again.",
+            "items": [],
+            "blocked": blocked,
+            "missing": missing,
+        }
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    supply_name = f"supply_{stamp}.txt"
+    links_name = f"links_{stamp}.tsv"
+    total = len(jobs)
+
+    supply_path = export_dir() / supply_name
+    links_path = export_dir() / links_name
+
+    async def gen():
+        items: list[dict] = []
+        failed = 0
+        # written after every successful upload, so a dropped connection or a
+        # restart never loses the links that already exist
+        supply_path.write_text("", encoding="utf-8")
+        links_path.write_text("", encoding="utf-8")
+        for index, (acc, tdata) in enumerate(jobs, start=1):
+            phone = norm_phone(acc.phone)
+            display = f"{acc.first_name or ''} {acc.last_name or ''}".strip() or acc.phone
+            try:
+                payload = await asyncio.to_thread(_account_zip_bytes, phone, tdata)
+                url = await _catbox_upload(f"{phone}.zip", payload)
+                items.append({"phone": phone, "name": display, "url": url})
+                with supply_path.open("a", encoding="utf-8") as fh:
+                    fh.write(url + "\n")
+                with links_path.open("a", encoding="utf-8") as fh:
+                    fh.write(f"{phone}\t{url}\n")
+                status, detail = "ok", url
+            except Exception as exc:  # noqa: BLE001 - one account must not stop the run
+                failed += 1
+                status, detail = "failed", str(exc)[:180]
+            yield json.dumps({
+                "type": "progress",
+                "total": total,
+                "current": index,
+                "success": len(items),
+                "failed": failed,
+                "skipped": 0,
+                "pending": total - index,
+                "account_name": display,
+                "status": status,
+                "detail": detail,
+            }) + "\n"
+            await asyncio.sleep(0.4)
+
+        if not items:
+            supply_path.unlink(missing_ok=True)
+            links_path.unlink(missing_ok=True)
+
+        yield json.dumps({
+            "type": "done",
+            "total": total,
+            "success": len(items),
+            "failed": failed,
+            "skipped": 0,
+            "pending": 0,
+            "items": items,
+            "supply": supply_name if items else "",
+            "links": links_name if items else "",
+            "blocked": blocked,
+            "missing": missing,
+        }) + "\n"
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+@router.get("/supply/{name}")
+async def download_supply(name: str):
+    clean = Path(name or "").name
+    if clean != name or not (clean.startswith("supply_") or clean.startswith("links_")):
+        raise HTTPException(400, "Invalid file name")
+    path = export_dir() / clean
+    if not path.is_file():
+        raise HTTPException(404, "File not found")
+    return FileResponse(path, media_type="text/plain; charset=utf-8", filename=clean)
 
 
 # ---------------------------------------------------------------------------

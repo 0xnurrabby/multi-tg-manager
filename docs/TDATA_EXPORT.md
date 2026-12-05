@@ -81,6 +81,19 @@ Extract it, upload every `.zip` to your file hosting, then paste the public
 links into the supply box, one per line. Keep the file name as the phone
 number so the account ID stays visible in the link.
 
+### Publishing straight from the tab
+
+**Upload to catbox.moe** does the whole last step: it builds one zip per
+selected account, uploads each one, and writes two files:
+
+- `supply_<time>.txt` — one direct link per line (paste this into AccsMarket)
+- `links_<time>.tsv` — phone number + link
+
+Both are downloadable from the same card, or copy the links from the textarea.
+Uploads run one by one with a small delay because catbox rate-limits bursts.
+Every link is a live login: keep them private and delete the files once the
+stock is sold.
+
 ## What the zip contains
 
 ```text
