@@ -16,6 +16,7 @@ deleted from the Tdata tab. Nothing here touches a live Telegram session.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import re
 import shutil
@@ -273,6 +274,40 @@ def _build_zip(target: Path, jobs: list[tuple[Account, Path]], passwords: dict[i
     return {"written": written, "lines": len(lines)}
 
 
+def _build_per_account(target: Path, jobs: list[tuple[Account, Path]], passwords: dict[int, str]) -> dict:
+    """Bundle one ``<phone>.zip`` per account (AccsMarket takes one link per line)."""
+    written: list[dict] = []
+    used: set[str] = set()
+
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
+        for acc, tdata in jobs:
+            phone = norm_phone(acc.phone)
+            if not phone or phone in used:
+                continue
+
+            buf = io.BytesIO()
+            files = 0
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as inner:
+                for path in sorted(tdata.rglob("*")):
+                    if not path.is_file():
+                        continue
+                    inner.write(path, arcname=f"{phone}/{path.relative_to(tdata).as_posix()}")
+                    files += 1
+            if files == 0:
+                continue
+
+            used.add(phone)
+            bundle.writestr(f"{phone}.zip", buf.getvalue())
+            written.append({
+                "id": acc.id,
+                "phone": acc.phone,
+                "name": (f"{acc.first_name or ''} {acc.last_name or ''}".strip() or acc.phone),
+                "files": files,
+            })
+
+    return {"written": written, "lines": len(written)}
+
+
 @router.post("/export")
 async def export(body: TdataExportIn, db: AsyncSession = Depends(get_db)):
     if not body.account_ids:
@@ -328,9 +363,11 @@ async def export(body: TdataExportIn, db: AsyncSession = Depends(get_db)):
             if saved:
                 passwords[acc.id] = saved
 
-    target = export_dir() / f"tg_tdata_{datetime.now():%Y%m%d_%H%M%S}.zip"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    target = export_dir() / f"tg_tdata_{stamp}{'_single' if body.per_account else ''}.zip"
+    builder = _build_per_account if body.per_account else _build_zip
     try:
-        built = await asyncio.to_thread(_build_zip, target, jobs, passwords)
+        built = await asyncio.to_thread(builder, target, jobs, passwords)
     except Exception as exc:  # noqa: BLE001 - surface a readable error
         try:
             target.unlink(missing_ok=True)
@@ -362,6 +399,7 @@ async def export(body: TdataExportIn, db: AsyncSession = Depends(get_db)):
         "blocked": blocked,
         "missing": missing,
         "lines": built["lines"],
+        "per_account": bool(body.per_account),
     }
 
 

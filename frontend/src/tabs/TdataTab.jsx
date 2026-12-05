@@ -48,6 +48,8 @@ export default function TdataTab({ accounts, onDone }) {
   const [scan, setScan] = useState(null)
   const [scanning, setScanning] = useState(false)
   const [includeSaved, setIncludeSaved] = useState(false)
+  // AccsMarket's link-based supply takes one archive (one link) per account.
+  const [perAccount, setPerAccount] = useState(true)
   const [exporting, setExporting] = useState(false)
   const [converting, setConverting] = useState(false)
   const [exportResult, setExportResult] = useState(null)
@@ -227,6 +229,7 @@ export default function TdataTab({ accounts, onDone }) {
         account_ids: ids,
         source_dir: sourceDir.trim(),
         include_saved_password: includeSaved,
+        per_account: perAccount,
       })
       setExportResult(result)
       if (result.ok) {
@@ -510,6 +513,20 @@ export default function TdataTab({ accounts, onDone }) {
             <label className="flex items-start gap-2 mt-3 text-[11px]">
               <input
                 type="checkbox"
+                checked={perAccount}
+                onChange={(e) => setPerAccount(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <b>One zip per account</b> — AccsMarket wants one link per line, so every
+                archive must hold a single account. This bundle contains
+                <code> &lt;phone&gt;.zip</code> files.
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2 mt-2 text-[11px]">
+              <input
+                type="checkbox"
                 checked={includeSaved}
                 onChange={(e) => setIncludeSaved(e.target.checked)}
                 className="mt-0.5"
@@ -535,7 +552,9 @@ export default function TdataTab({ accounts, onDone }) {
                     <div className="font-medium">{exportResult.filename}</div>
                     <div className="text-muted">
                       {exportResult.included.length} account(s) · {fmtSize(exportResult.size)} ·{' '}
-                      {exportResult.lines} data line(s)
+                      {exportResult.per_account
+                        ? `${exportResult.lines} separate .zip inside`
+                        : `${exportResult.lines} data line(s)`}
                     </div>
                     <a
                       className="nb-btn !py-1 !px-2 text-[11px] mt-2 inline-flex"

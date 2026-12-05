@@ -454,6 +454,9 @@ class TdataExportIn(BaseModel):
     # accounts.txt password column. False writes "-" (no 2FA); True writes the
     # remembered 2FA password when we still have it.
     include_saved_password: bool = False
+    # AccsMarket's link-based supply wants one archive per account, so build a
+    # bundle that holds "<phone>.zip" for every account instead of one big zip.
+    per_account: bool = False
 
 
 class BulkBioIn(BaseModel):

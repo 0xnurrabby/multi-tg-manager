@@ -65,6 +65,22 @@ Notes:
 5. **Build zip** for the selected accounts. The result lands in
    `backend/sessions/tdata_exports/` and can be downloaded from the same card.
 
+## AccsMarket needs one link per account
+
+Their upload box takes **one link per line**, so each product must be its own
+archive. Tick **One zip per account** before *Build zip*: the download is a
+bundle that contains
+
+```text
++573103248163.zip
++573103248164.zip
+... one per account
+```
+
+Extract it, upload every `.zip` to your file hosting, then paste the public
+links into the supply box, one per line. Keep the file name as the phone
+number so the account ID stays visible in the link.
+
 ## What the zip contains
 
 ```text
