@@ -44,6 +44,8 @@ class StarsScanIn(BaseModel):
 class StarsSendIn(BaseModel):
     account_ids: list[int]
     post_link: str
+    count: int = 1          # stars per account
+    send_all: bool = False  # send each account's whole balance instead
 
 
 class StarsGiftConvertIn(BaseModel):

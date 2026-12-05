@@ -17,6 +17,8 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
   const [query, setQuery] = useState('')
   const [ids, setIds] = useState([])
   const [post, setPost] = useState('')
+  const [amount, setAmount] = useState('1')
+  const [sendAll, setSendAll] = useState(false)
   const [busy, setBusy] = useState(false)
 
   const total = useMemo(
@@ -91,14 +93,20 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
   async function sendStars() {
     if (!ids.length) return toast.error('Select at least one account')
     if (!post.trim()) return toast.error('Paste a channel post link')
+    const count = Math.max(1, Number(amount) || 1)
+    const total = sendAll
+      ? selectedTotal
+      : selected.reduce((sum, a) => sum + Math.min(count, a.stars_balance || 0), 0)
     if (!confirm(
-      `Send one paid reaction from ${ids.length} account(s) to:\n${post.trim()}\n\n` +
-      'This spends real stars. The channel sets the price per reaction, not this app.',
+      `Send a paid reaction from ${ids.length} account(s) to:\n${post.trim()}\n\n` +
+      (sendAll ? 'Each account sends its whole balance.' : `${count}★ per account.`) +
+      ` Total about ${total}★.\n\n` +
+      'Only works on channels with paid reactions enabled. This cannot be undone.',
     )) return
     setBusy(true)
     try {
       await run(`Send stars (${ids.length})`, (onEvent) =>
-        Endpoints.starsSend(ids, post.trim(), onEvent))
+        Endpoints.starsSend(ids, post.trim(), { count, send_all: sendAll }, onEvent))
       onRefresh?.()
     } catch (error) {
       toast.error(error.message)
@@ -203,26 +211,45 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
               </button>
             )}
           </div>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              className="nb-input flex-1"
-              value={post}
-              onChange={(e) => setPost(e.target.value)}
-              placeholder="https://t.me/channel/123  (post that accepts paid reactions)"
-            />
+          <input
+            className="nb-input w-full"
+            value={post}
+            onChange={(e) => setPost(e.target.value)}
+            placeholder="https://t.me/channel/123  (post that accepts paid reactions)"
+          />
+          <div className="flex flex-col sm:flex-row gap-2 mt-2 items-center">
+            <label className="text-[11px] text-muted flex items-center gap-1.5 shrink-0">
+              Stars per account
+              <input
+                type="number"
+                min={1}
+                className="nb-input !w-20 !py-1 text-[12px]"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                disabled={sendAll}
+              />
+            </label>
+            <label className="text-[11px] flex items-center gap-1.5 shrink-0">
+              <input
+                type="checkbox"
+                checked={sendAll}
+                onChange={(e) => setSendAll(e.target.checked)}
+              />
+              send whole balance
+            </label>
             <button
-              className="nb-btn-pri"
+              className="nb-btn-pri sm:ml-auto"
               onClick={sendStars}
               disabled={busy || !ids.length || !post.trim()}
             >
-              Send paid reaction
+              Send {sendAll ? `${selectedTotal}★` : `${Math.max(1, Number(amount) || 1) * ids.length}★`}
             </button>
           </div>
           <div className="text-[10px] text-muted mt-2 leading-4">
-            Telegram has no "send any amount" call. A paid reaction spends whatever the channel
-            charges per reaction, one reaction per account, and only works where the channel
-            enabled paid reactions. Gifts can only be converted to stars within{' '}
-            <b>7 days</b> of arriving — older ones keep their value but cannot be converted.
+            A paid reaction can carry any number of stars (<code>messages.sendPaidReaction</code>),
+            but the channel must have <b>paid reactions enabled</b> — otherwise Telegram rejects
+            the send. One reaction per account per post. Gifts can only be converted to stars
+            within <b>7 days</b> of arriving; older ones keep their value but cannot be converted.
             The balance shown is a cache; scan again after sending.
           </div>
         </div>

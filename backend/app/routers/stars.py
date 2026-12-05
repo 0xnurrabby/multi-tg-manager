@@ -10,20 +10,23 @@ how many stars one reaction costs, so the app cannot choose an amount.
 from __future__ import annotations
 
 import asyncio
+import random
+import time
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from telethon.tl.functions.messages import SendReactionRequest
+from telethon.tl.functions.channels import GetFullChannelRequest
+from telethon.tl.functions.messages import SendPaidReactionRequest
 from telethon.tl.functions.payments import (
     ConvertStarGiftRequest,
     GetSavedStarGiftsRequest,
     GetStarsStatusRequest,
     SaveStarGiftRequest,
 )
-from telethon.tl.types import InputPeerSelf, InputSavedStarGiftUser, ReactionPaid
+from telethon.tl.types import InputPeerSelf, InputSavedStarGiftUser
 
 from ..db import AsyncSessionLocal, get_db
 from ..models import Account
@@ -143,6 +146,66 @@ async def scan(body: StarsScanIn, db: AsyncSession = Depends(get_db)):
         return "ok", f"{amount} stars · {len(gifts)} gift(s) ({value}★, {convertible}★ convertible)"
 
     return StreamingResponse(bulk_stream(accounts, _do), media_type="application/x-ndjson")
+
+
+@router.get("/post-state")
+async def post_state(account_id: int, post_link: str):
+    """Reaction counts on a post, to see whether a paid reaction landed."""
+    from telethon.tl.functions.messages import GetMessagesReactionsRequest
+    from ..tg_manager import manager
+
+    cli = manager.get(account_id)
+    if not cli:
+        raise HTTPException(400, "Account is not connected")
+    chan, msg_id = _parse_post_link(post_link)
+    entity = await cli.get_entity(chan)
+
+    member = None
+    try:
+        from telethon.tl.functions.channels import GetParticipantRequest
+
+        resolved = await cli.get_input_entity(entity)
+        await cli(GetParticipantRequest(channel=resolved, participant="me"))
+        member = True
+    except Exception:  # noqa: BLE001 - USerNotParticipant / channel type
+        member = False
+
+    paid_available = None
+    try:
+        full = await cli(GetFullChannelRequest(channel=entity))
+        paid_available = bool(getattr(full.full_chat, "paid_reactions_available", False))
+    except Exception:  # noqa: BLE001 - not a channel
+        paid_available = False
+
+    result = await cli(GetMessagesReactionsRequest(peer=entity, id=[msg_id]))
+
+    rows = []
+    for update in getattr(result, "updates", []) or []:
+        reactions = getattr(update, "reactions", None)
+        if not reactions:
+            continue
+        rows.append({
+            "post": getattr(update, "msg_id", msg_id),
+            "results": [
+                {"type": type(rc.reaction).__name__, "count": rc.count}
+                for rc in (reactions.results or [])
+            ],
+            "recent": [
+                {
+                    "paid": bool(getattr(item, "paid", False)),
+                    "reaction": type(getattr(item, "reaction", None)).__name__,
+                    "peer": type(getattr(item, "peer_id", None)).__name__,
+                }
+                for item in (getattr(reactions, "recent_reactions", None) or [])
+            ],
+        })
+    return {
+        "ok": True,
+        "msg_id": msg_id,
+        "member": member,
+        "paid_reactions_available": paid_available,
+        "updates": rows,
+    }
 
 
 @router.get("/gifts")
@@ -282,11 +345,30 @@ async def send(body: StarsSendIn, db: AsyncSession = Depends(get_db)):
 
     async def _do(cli, aid):
         entity = await cli.get_entity(chan)
-        await cli(SendReactionRequest(
+
+        full = await cli(GetFullChannelRequest(channel=entity))
+        if not getattr(full.full_chat, "paid_reactions_available", False):
+            raise ValueError("This channel has not enabled paid reactions")
+
+        status = await cli(GetStarsStatusRequest(peer=InputPeerSelf()))
+        balance = _balance_of(status)
+        count = balance if body.send_all else max(1, int(body.count or 1))
+        if count <= 0:
+            raise ValueError("No stars left to send")
+        if balance < count:
+            raise ValueError(f"Not enough stars: has {balance}, needs {count}")
+
+        # sendPaidReaction is the one method that wants a timestamped id:
+        # (unixtime << 32) | random32, otherwise RANDOM_ID_EXPIRED.
+        random_id = (int(time.time()) << 32) | random.getrandbits(32)
+        await cli(SendPaidReactionRequest(
             peer=entity,
             msg_id=msg_id,
-            reaction=[ReactionPaid()],
+            count=count,
+            random_id=random_id,
+            private=None,
         ))
-        return "ok", "paid reaction sent"
+        await _save_stats(aid, amount=balance - count)
+        return "ok", f"sent {count}★ · balance {balance - count}"
 
     return StreamingResponse(bulk_stream(accounts, _do), media_type="application/x-ndjson")
