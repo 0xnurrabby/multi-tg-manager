@@ -21,11 +21,24 @@ class AccountOut(BaseModel):
     last_seen: Optional[datetime] = None
     unread_security: int = 0
     created_at: Optional[datetime] = None
-    # Oldest Telegram service message (user 777000) — a proxy for account age.
+    # Oldest Telegram service message (user 777000) - a proxy for account age.
     tg_since: Optional[datetime] = None
+    # Cached Telegram Stars balance (payments.GetStarsStatus).
+    stars_balance: int = 0
+    stars_checked_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
+
+
+class StarsScanIn(BaseModel):
+    # Empty = every connected account.
+    account_ids: list[int] = Field(default_factory=list)
+
+
+class StarsSendIn(BaseModel):
+    account_ids: list[int]
+    post_link: str
 
 
 class GoneAccountOut(BaseModel):

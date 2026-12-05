@@ -1,0 +1,181 @@
+import { useMemo, useState } from 'react'
+import { Endpoints } from '../lib/api'
+import { useToast } from '../lib/toast.jsx'
+import { useBulkProgress } from '../lib/useBulkProgress'
+import AccountAvatar from './AccountAvatar'
+import ProgressModal from './ProgressModal'
+
+function nameOf(a) {
+  return `${a.first_name || ''} ${a.last_name || ''}`.trim() || a.phone
+}
+
+// Telegram Stars overview: total, per-account balances, one paid reaction per
+// account to a channel post (the channel decides the price, not this app).
+export default function StarsModal({ accounts, onClose, onRefresh }) {
+  const toast = useToast()
+  const { progress, run, close } = useBulkProgress()
+  const [query, setQuery] = useState('')
+  const [ids, setIds] = useState([])
+  const [post, setPost] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const total = useMemo(
+    () => accounts.reduce((sum, a) => sum + (a.stars_balance || 0), 0),
+    [accounts],
+  )
+  const withStars = useMemo(
+    () => accounts.filter((a) => (a.stars_balance || 0) > 0),
+    [accounts],
+  )
+
+  const list = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const base = q
+      ? accounts.filter((a) =>
+          `${a.first_name} ${a.last_name} ${a.phone} ${a.username}`.toLowerCase().includes(q))
+      : withStars
+    return base
+      .slice()
+      .sort((a, b) => (b.stars_balance || 0) - (a.stars_balance || 0))
+      .slice(0, 300)
+  }, [accounts, query, withStars])
+
+  const selectedTotal = useMemo(
+    () => accounts.filter((a) => ids.includes(a.id))
+      .reduce((sum, a) => sum + (a.stars_balance || 0), 0),
+    [accounts, ids],
+  )
+
+  function toggle(id) {
+    setIds((arr) => (arr.includes(id) ? arr.filter((x) => x !== id) : [...arr, id]))
+  }
+
+  async function scanAll() {
+    setBusy(true)
+    try {
+      await run('Scan star balances', (onEvent) => Endpoints.starsScan([], onEvent))
+      onRefresh?.()
+    } catch (error) {
+      toast.error(error.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function sendStars() {
+    if (!ids.length) return toast.error('Select at least one account')
+    if (!post.trim()) return toast.error('Paste a channel post link')
+    if (!confirm(
+      `Send one paid reaction from ${ids.length} account(s) to:\n${post.trim()}\n\n` +
+      'This spends real stars. The channel sets the price per reaction, not this app.',
+    )) return
+    setBusy(true)
+    try {
+      await run(`Send stars (${ids.length})`, (onEvent) =>
+        Endpoints.starsSend(ids, post.trim(), onEvent))
+      onRefresh?.()
+    } catch (error) {
+      toast.error(error.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-[900] bg-ink/40 flex items-center justify-center p-4">
+      <div className="nb-card w-full max-w-3xl p-5 rise max-h-[88vh] flex flex-col">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="micro-label">Telegram Stars</div>
+            <h2 className="display-title text-[24px] mt-1">
+              {total.toLocaleString()} <span className="text-muted text-[15px]">stars in total</span>
+            </h2>
+            <div className="text-[11px] text-muted mt-1">
+              {withStars.length} account(s) hold stars · cached from the last scan
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button className="nb-btn !py-1.5 !px-3 text-xs" onClick={scanAll} disabled={busy}>
+              {busy ? 'Working…' : 'Scan balances'}
+            </button>
+            <button className="nb-btn !py-1.5 !px-3 text-xs" onClick={onClose}>Close</button>
+          </div>
+        </div>
+
+        <input
+          className="nb-input mt-3"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search name, phone or @username…"
+        />
+
+        <div className="mt-2 min-h-0 flex-1 overflow-y-auto pr-1 space-y-1">
+          {list.map((a) => (
+            <label
+              key={a.id}
+              className={
+                'nb-card-sm px-2.5 py-2 flex items-center gap-2.5 cursor-pointer ' +
+                (ids.includes(a.id) ? 'ring-1 ring-[color:var(--ink)]' : '')
+              }
+            >
+              <input type="checkbox" checked={ids.includes(a.id)} onChange={() => toggle(a.id)} />
+              <AccountAvatar account={a} size={30} />
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-medium truncate">{nameOf(a)}</div>
+                <div className="text-[10px] font-mono text-muted truncate">
+                  {a.phone}{a.username ? ` · @${a.username}` : ''}
+                </div>
+              </div>
+              <span
+                className={
+                  'nb-badge text-black shrink-0 ' +
+                  ((a.stars_balance || 0) > 0 ? 'bg-brand-ok' : 'bg-[rgb(var(--ink)/0.08)]')
+                }
+              >
+                {(a.stars_balance || 0).toLocaleString()} ★
+              </span>
+            </label>
+          ))}
+          {!list.length && (
+            <div className="text-sm text-muted py-8 text-center">
+              No account has stars yet — press <b>Scan balances</b>.
+            </div>
+          )}
+        </div>
+
+        <div className="border-t border-[color:var(--hairline)] mt-3 pt-3 shrink-0">
+          <div className="flex items-center justify-between text-[11px] text-muted mb-2">
+            <span>{ids.length} selected · {selectedTotal.toLocaleString()} ★</span>
+            {ids.length > 0 && (
+              <button className="nb-btn !py-0.5 !px-2 text-[10px]" onClick={() => setIds([])}>
+                Clear
+              </button>
+            )}
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              className="nb-input flex-1"
+              value={post}
+              onChange={(e) => setPost(e.target.value)}
+              placeholder="https://t.me/channel/123  (post that accepts paid reactions)"
+            />
+            <button
+              className="nb-btn-pri"
+              onClick={sendStars}
+              disabled={busy || !ids.length || !post.trim()}
+            >
+              Send paid reaction
+            </button>
+          </div>
+          <div className="text-[10px] text-muted mt-2 leading-4">
+            Telegram has no "send any amount" call. A paid reaction spends whatever the channel
+            charges per reaction, one reaction per account, and only works where the channel
+            enabled paid reactions. The balance shown is a cache — scan again after sending.
+          </div>
+        </div>
+      </div>
+
+      <ProgressModal progress={progress} onClose={close} />
+    </div>
+  )
+}

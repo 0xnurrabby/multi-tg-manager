@@ -4,6 +4,7 @@ import { fmtTime } from '../lib/util'
 import { Endpoints } from '../lib/api'
 import AccountAvatar from '../components/AccountAvatar'
 import Icon from '../components/Icon'
+import StarsModal from '../components/StarsModal.jsx'
 
 function Stat({ label, value, accent, hint }) {
   return (
@@ -53,6 +54,7 @@ export default function DashboardTab({ stats, accounts, onSelect, onOpenAlert, o
   const [filter, setFilter] = useState('all')   // all|connected|disconnected|banned|2fa|alerts
   const [recentAlerts, setRecentAlerts] = useState([])
   const [marking, setMarking] = useState(false)
+  const [starsOpen, setStarsOpen] = useState(false)
 
   useEffect(() => {
     Endpoints.securityMessages(undefined, true).then((m) => setRecentAlerts((m || []).slice(0, 10))).catch(() => {})
@@ -89,6 +91,8 @@ export default function DashboardTab({ stats, accounts, onSelect, onOpenAlert, o
   const without2fa = stats.total - stats.with_2fa
   const onlineCount = accounts.filter((a) => a.is_online).length
   const disconnected = Math.max(stats.total - stats.connected - stats.banned, 0)
+  const totalStars = accounts.reduce((sum, a) => sum + (a.stars_balance || 0), 0)
+  const starAccounts = accounts.filter((a) => (a.stars_balance || 0) > 0).length
 
   return (
     <div className="space-y-8">
@@ -125,6 +129,24 @@ export default function DashboardTab({ stats, accounts, onSelect, onOpenAlert, o
         <Stat label="Unread alerts" value={totalAlerts} accent="--accent-rose"
               hint={totalAlerts > 0 ? 'Needs a look' : 'All clear'} />
       </div>
+
+      {/* STARS */}
+      <button
+        type="button"
+        onClick={() => setStarsOpen(true)}
+        className="nb-card nb-card-lift p-5 w-full text-left flex items-center gap-4"
+      >
+        <span className="text-[28px] leading-none" aria-hidden>★</span>
+        <div className="min-w-0">
+          <div className="micro-label">Telegram Stars</div>
+          <div className="text-[12px] text-muted mt-1 truncate">
+            Total across all accounts · {starAccounts} account(s) hold stars · tap to open
+          </div>
+        </div>
+        <div className="ml-auto display-title text-[30px] tabular-nums shrink-0">
+          {totalStars.toLocaleString()}
+        </div>
+      </button>
 
       {/* HEALTH */}
       <div className="nb-card p-5">
@@ -286,6 +308,14 @@ export default function DashboardTab({ stats, accounts, onSelect, onOpenAlert, o
           </div>
         </div>
       </div>
+
+      {starsOpen && (
+        <StarsModal
+          accounts={accounts}
+          onClose={() => setStarsOpen(false)}
+          onRefresh={onChange}
+        />
+      )}
     </div>
   )
 }

@@ -26,6 +26,9 @@ class Account(Base):
     # Oldest Telegram (777000) service message date, used as the account-age guess.
     tg_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     email_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Telegram Stars balance, refreshed from payments.GetStarsStatus.
+    stars_balance: Mapped[int] = mapped_column(Integer, default=0)
+    stars_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     is_online: Mapped[bool] = mapped_column(Boolean, default=False)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

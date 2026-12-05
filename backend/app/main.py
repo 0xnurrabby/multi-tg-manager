@@ -13,7 +13,7 @@ from .db import init_db
 from .tg_manager import manager
 from .tunnel import tunnel_manager
 from .auth import router as auth_router, require_auth
-from .routers import accounts, profile, security, groups, messaging, settings as settings_router, bulk, reports, tdata
+from .routers import accounts, profile, security, groups, messaging, settings as settings_router, bulk, reports, tdata, stars
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logging.getLogger("telethon").setLevel(logging.WARNING)
@@ -114,6 +114,7 @@ app.include_router(settings_router.router, dependencies=PROTECTED_DEPS)
 app.include_router(bulk.router,            dependencies=PROTECTED_DEPS)
 app.include_router(reports.router,         dependencies=PROTECTED_DEPS)
 app.include_router(tdata.router,           dependencies=PROTECTED_DEPS)
+app.include_router(stars.router,           dependencies=PROTECTED_DEPS)
 
 
 # Any /api/* path that didn't match a real route above returns a clean JSON 404

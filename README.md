@@ -114,6 +114,13 @@ Every account you've added. Click one to select it. Each row has:
 - **Report** — mass-report a username, channel, bot or post through one dedicated proxy per account, with warm-up, FloodWait cooling and a circuit breaker
 - **Settings** — speed limits, session folder, export accounts as JSON
 
+### Telegram Stars
+The dashboard shows the total Star balance of every account (cached from
+`payments.GetStarsStatus`). Click the card to see each account's balance, rescan,
+and send one paid reaction per selected account to a channel post. Telegram has
+no "send any amount" call: a paid reaction costs whatever the channel charges,
+and it only works where the channel enabled paid reactions.
+
 ### Top bar
 - Quick counts: total / connected / banned / 2FA / unread alerts
 - Theme toggle (sun / moon)
