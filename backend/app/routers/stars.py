@@ -21,6 +21,7 @@ from telethon.tl.functions.payments import (
     ConvertStarGiftRequest,
     GetSavedStarGiftsRequest,
     GetStarsStatusRequest,
+    SaveStarGiftRequest,
 )
 from telethon.tl.types import InputPeerSelf, InputSavedStarGiftUser, ReactionPaid
 
@@ -49,6 +50,7 @@ async def _save_stats(
     amount: int | None = None,
     gifts_count: int | None = None,
     gifts_stars: int | None = None,
+    gifts_convertible: int | None = None,
 ) -> None:
     async with AsyncSessionLocal() as session:
         acc = await session.get(Account, account_id)
@@ -61,6 +63,7 @@ async def _save_stats(
         if gifts_count is not None:
             acc.gifts_count = gifts_count
             acc.gifts_stars = gifts_stars or 0
+            acc.gifts_convertible = gifts_convertible or 0
             acc.gifts_checked_at = now
         await session.commit()
 
@@ -81,8 +84,29 @@ async def _saved_gifts(cli, max_items: int = 300) -> list:
     return gifts
 
 
+# Telegram's default convert window: stargifts_convert_period_max = 7 days.
+CONVERT_WINDOW_SECONDS = 7 * 24 * 3600
+
+
 def _gift_value(gifts: list) -> int:
     return sum(int(getattr(g, "convert_stars", 0) or 0) for g in gifts)
+
+
+def _gift_is_convertible(gift) -> bool:
+    """A gift only converts inside the 7-day window after it was received."""
+    date = getattr(gift, "date", None)
+    if not date:
+        return False
+    now = datetime.now(date.tzinfo) if date.tzinfo else datetime.utcnow()
+    return (now - date).total_seconds() <= CONVERT_WINDOW_SECONDS
+
+
+def _convertible_value(gifts: list) -> int:
+    return sum(
+        int(getattr(g, "convert_stars", 0) or 0)
+        for g in gifts
+        if _gift_is_convertible(g)
+    )
 
 
 @router.post("/scan")
@@ -108,10 +132,49 @@ async def scan(body: StarsScanIn, db: AsyncSession = Depends(get_db)):
         amount = _balance_of(status)
         gifts = await _saved_gifts(cli)
         value = _gift_value(gifts)
-        await _save_stats(aid, amount=amount, gifts_count=len(gifts), gifts_stars=value)
-        return "ok", f"{amount} stars · {len(gifts)} gift(s) ({value}★)"
+        convertible = _convertible_value(gifts)
+        await _save_stats(
+            aid,
+            amount=amount,
+            gifts_count=len(gifts),
+            gifts_stars=value,
+            gifts_convertible=convertible,
+        )
+        return "ok", f"{amount} stars · {len(gifts)} gift(s) ({value}★, {convertible}★ convertible)"
 
     return StreamingResponse(bulk_stream(accounts, _do), media_type="application/x-ndjson")
+
+
+@router.get("/gifts")
+async def gifts(account_id: int, db: AsyncSession = Depends(get_db)):
+    """Raw saved-gift fields for one account (debugging / inspection)."""
+    from ..tg_manager import manager
+
+    acc = await db.get(Account, account_id)
+    if not acc:
+        raise HTTPException(404, "Account not found")
+    cli = manager.get(account_id)
+    if not cli:
+        raise HTTPException(400, "Account is not connected")
+
+    rows = []
+    for gift in await _saved_gifts(cli):
+        payload = getattr(gift, "gift", None)
+        rows.append({
+            "msg_id": getattr(gift, "msg_id", None),
+            "saved_id": getattr(gift, "saved_id", None),
+            "convert_stars": getattr(gift, "convert_stars", None),
+            "unsaved": bool(getattr(gift, "unsaved", False)),
+            "refunded": bool(getattr(gift, "refunded", False)),
+            "date": gift.date.isoformat() if getattr(gift, "date", None) else None,
+            "gift_class": type(payload).__name__ if payload else None,
+            "gift_id": getattr(payload, "id", None),
+            "slug": getattr(payload, "slug", None),
+            "title": getattr(payload, "title", None),
+            "stars": getattr(payload, "stars", None),
+            "gift_convert_stars": getattr(payload, "convert_stars", None),
+        })
+    return {"account_id": account_id, "count": len(rows), "gifts": rows}
 
 
 @router.post("/convert-gifts")
@@ -135,23 +198,47 @@ async def convert_gifts(body: StarsGiftConvertIn, db: AsyncSession = Depends(get
         converted = 0
         earned = 0
         skipped = 0
+        expired = 0
+        last_error = ""
         for gift in gifts:
             stars = int(getattr(gift, "convert_stars", 0) or 0)
             msg_id = getattr(gift, "msg_id", None)
             if stars <= 0 or not msg_id:
                 skipped += 1
                 continue
+            if not _gift_is_convertible(gift):
+                expired += 1
+                continue
             try:
-                await cli(ConvertStarGiftRequest(stargift=InputSavedStarGiftUser(msg_id=msg_id)))
+                ref = InputSavedStarGiftUser(msg_id=msg_id)
+                # A gift that was never accepted ("unsaved") has to be saved
+                # before Telegram lets it be converted.
+                if getattr(gift, "unsaved", False):
+                    await cli(SaveStarGiftRequest(stargift=ref, unsave=False))
+                    await asyncio.sleep(0.3)
+                await cli(ConvertStarGiftRequest(stargift=ref))
                 converted += 1
                 earned += stars
-            except Exception:  # noqa: BLE001 - keep the rest going
+            except Exception as exc:  # noqa: BLE001 - keep the rest going
                 skipped += 1
+                raw = str(exc)
+                if "STARGIFT_CONVERT_TOO_OLD" in raw:
+                    last_error = "this gift is too old to convert to stars"
+                elif "STARGIFT_CONVERT" in raw:
+                    last_error = f"Telegram refused the conversion: {raw[:110]}"
+                else:
+                    last_error = f"{type(exc).__name__}: {raw[:110]}"
             await asyncio.sleep(0.25)
 
         if converted == 0:
+            if expired:
+                raise ValueError(
+                    f"{expired} gift(s) are older than 7 days — Telegram's conversion window — "
+                    "so they can no longer become stars"
+                )
             raise ValueError(
-                f"Nothing to convert ({skipped} gift(s) cannot become stars, e.g. unique gifts)"
+                last_error
+                or f"Nothing to convert ({skipped} gift(s) are unique and cannot become stars)"
             )
 
         status = await cli(GetStarsStatusRequest(peer=InputPeerSelf()))
@@ -162,6 +249,7 @@ async def convert_gifts(body: StarsGiftConvertIn, db: AsyncSession = Depends(get
             amount=amount,
             gifts_count=len(remaining),
             gifts_stars=_gift_value(remaining),
+            gifts_convertible=_convertible_value(remaining),
         )
         return "ok", f"{converted} gift(s) → {earned}★ (balance {amount})"
 

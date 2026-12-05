@@ -116,6 +116,10 @@ async def _migrate_sqlite(conn):
         await conn.exec_driver_sql(
             "ALTER TABLE accounts ADD COLUMN gifts_stars INTEGER DEFAULT 0"
         )
+    if "gifts_convertible" not in account_cols:
+        await conn.exec_driver_sql(
+            "ALTER TABLE accounts ADD COLUMN gifts_convertible INTEGER DEFAULT 0"
+        )
     if "gifts_checked_at" not in account_cols:
         await conn.exec_driver_sql(
             "ALTER TABLE accounts ADD COLUMN gifts_checked_at DATETIME"

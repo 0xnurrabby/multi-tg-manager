@@ -29,6 +29,7 @@ class AccountOut(BaseModel):
     # Cached star gifts and their convertible value (payments.GetSavedStarGifts).
     gifts_count: int = 0
     gifts_stars: int = 0
+    gifts_convertible: int = 0
     gifts_checked_at: Optional[datetime] = None
 
     class Config:

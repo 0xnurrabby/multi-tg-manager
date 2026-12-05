@@ -27,6 +27,10 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
     () => accounts.reduce((sum, a) => sum + (a.gifts_stars || 0), 0),
     [accounts],
   )
+  const giftConvertible = useMemo(
+    () => accounts.reduce((sum, a) => sum + (a.gifts_convertible || 0), 0),
+    [accounts],
+  )
   const withStars = useMemo(
     () => accounts.filter((a) => (a.stars_balance || 0) > 0 || (a.gifts_stars || 0) > 0),
     [accounts],
@@ -115,8 +119,11 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
             <div className="text-[11px] text-muted mt-1">
               {withStars.length} account(s) hold stars or gifts · cached from the last scan
             </div>
-            <div className="text-[11px] mt-1">
+            <div className="text-[11px] mt-1 flex gap-1 flex-wrap">
               <span className="nb-badge bg-brand-ok text-black">🎁 {giftTotal.toLocaleString()} ★ in gifts</span>
+              <span className="nb-badge bg-brand-warn text-black">
+                {giftConvertible.toLocaleString()} ★ convertible
+              </span>
             </div>
           </div>
           <div className="flex gap-2 flex-wrap justify-end">
@@ -162,7 +169,7 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
               {!!a.gifts_stars && (
                 <span
                   className="nb-badge bg-brand-warn text-black shrink-0"
-                  title={`${a.gifts_count || 0} gift(s)`}
+                  title={`${a.gifts_count || 0} gift(s) · ${a.gifts_convertible || 0}★ still convertible`}
                 >
                   🎁 {a.gifts_stars.toLocaleString()}★
                 </span>
@@ -214,7 +221,9 @@ export default function StarsModal({ accounts, onClose, onRefresh }) {
           <div className="text-[10px] text-muted mt-2 leading-4">
             Telegram has no "send any amount" call. A paid reaction spends whatever the channel
             charges per reaction, one reaction per account, and only works where the channel
-            enabled paid reactions. The balance shown is a cache — scan again after sending.
+            enabled paid reactions. Gifts can only be converted to stars within{' '}
+            <b>7 days</b> of arriving — older ones keep their value but cannot be converted.
+            The balance shown is a cache; scan again after sending.
           </div>
         </div>
       </div>

@@ -32,6 +32,8 @@ class Account(Base):
     # Star gifts held by the account and what they are worth in stars.
     gifts_count: Mapped[int] = mapped_column(Integer, default=0)
     gifts_stars: Mapped[int] = mapped_column(Integer, default=0)
+    # Only gifts younger than Telegram's 7-day window can still be converted.
+    gifts_convertible: Mapped[int] = mapped_column(Integer, default=0)
     gifts_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     is_online: Mapped[bool] = mapped_column(Boolean, default=False)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
