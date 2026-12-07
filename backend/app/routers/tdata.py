@@ -695,6 +695,58 @@ async def convert_sessions(body: TdataConvertIn, db: AsyncSession = Depends(get_
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 
 
+@router.post("/done/sync")
+async def sync_done(db: AsyncSession = Depends(get_db)):
+    """Mark accounts that already have a tdata artifact as done.
+
+    Reads the converted ``source`` folder and every built archive, so accounts
+    converted before the Done list existed are picked up too.
+    """
+    phones: set[str] = set()
+
+    source = export_dir() / CONVERT_SOURCE_DIRNAME
+    if source.is_dir():
+        for child in source.iterdir():
+            if not child.is_dir():
+                continue
+            if (child / "tdata" / "key_datas").exists() or (child / "key_datas").exists():
+                phone = norm_phone(child.name)
+                if phone:
+                    phones.add(phone)
+
+    for path in export_dir().glob("*.zip"):
+        try:
+            with zipfile.ZipFile(path) as zf:
+                for name in zf.namelist():
+                    top = name.split("/")[0]
+                    if top.lower().endswith(".zip"):
+                        top = top[:-4]
+                    phone = norm_phone(top)
+                    if phone:
+                        phones.add(phone)
+        except (OSError, zipfile.BadZipFile):
+            continue
+
+    if not phones:
+        return {"ok": True, "matched": 0, "marked": 0}
+
+    res = await db.execute(select(Account))
+    by_phone = {norm_phone(a.phone): a for a in res.scalars().all()}
+    matched = 0
+    marked = 0
+    now = datetime.utcnow()
+    for phone in phones:
+        acc = by_phone.get(phone)
+        if not acc:
+            continue
+        matched += 1
+        if not acc.tdata_done_at:
+            acc.tdata_done_at = now
+            marked += 1
+    await db.commit()
+    return {"ok": True, "matched": matched, "marked": marked}
+
+
 @router.post("/done/reset")
 async def reset_done(body: TdataConvertIn, db: AsyncSession = Depends(get_db)):
     """Move accounts back to the 2FA-off list (forget the tdata-done flag)."""

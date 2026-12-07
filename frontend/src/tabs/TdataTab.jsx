@@ -55,6 +55,7 @@ export default function TdataTab({ accounts, onDone }) {
   const [exportResult, setExportResult] = useState(null)
   const [publishing, setPublishing] = useState(false)
   const [publishResult, setPublishResult] = useState(null)
+  const [syncing, setSyncing] = useState(false)
 
   const [archives, setArchives] = useState([])
 
@@ -238,6 +239,19 @@ export default function TdataTab({ accounts, onDone }) {
       toast.success('All links copied')
     } catch {
       toast.error('Copy failed - select the text and copy manually')
+    }
+  }
+
+  async function syncDone() {
+    setSyncing(true)
+    try {
+      const result = await Endpoints.tdataDoneSync()
+      toast.success(`${result.marked} account(s) marked done · ${result.matched} matched`)
+      onDone?.()
+    } catch (error) {
+      toast.error(error.message)
+    } finally {
+      setSyncing(false)
     }
   }
 
@@ -532,7 +546,13 @@ export default function TdataTab({ accounts, onDone }) {
                 2FA off list. Select a few and press <b>Auto-convert</b> to rebuild them, or
                 <b> Build zip</b> to export them again.
               </p>
-              <button className="nb-btn w-full mt-3" onClick={moveBack} disabled={!ids.length}>
+              <button className="nb-btn w-full mt-3" onClick={syncDone} disabled={syncing}>
+                {syncing ? 'Checking…' : 'Sync done from built zips'}
+              </button>
+              <div className="text-[10px] text-muted mt-1 leading-4">
+                Marks accounts whose tdata already exists in a built zip or the converted folder.
+              </div>
+              <button className="nb-btn w-full mt-2" onClick={moveBack} disabled={!ids.length}>
                 Move back to 2FA OFF · {ids.length}
               </button>
             </section>
