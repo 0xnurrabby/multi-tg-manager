@@ -296,6 +296,7 @@ export const Endpoints = {
   tdataConvert: (ids, onEvent) => streamNDJSON('/api/tdata/convert', { account_ids: ids }, onEvent),
   tdataClearSource: () => api.del('/api/tdata/source'),
   tdataScan: (sourceDir) => api.post('/api/tdata/scan', { source_dir: sourceDir }),
+  tdataDoneReset: (ids) => api.post('/api/tdata/done/reset', { account_ids: ids }),
   tdataExport: (payload) => api.post('/api/tdata/export', payload),
   tdataPublish: (ids, sourceDir, onEvent) =>
     streamNDJSON('/api/tdata/publish', { account_ids: ids, source_dir: sourceDir }, onEvent),

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Endpoints } from '../lib/api'
 import { useToast } from '../lib/toast.jsx'
 import { useBulkProgress } from '../lib/useBulkProgress'
-import { ageLabel, ageTimestamp, sortByAge } from '../lib/util'
+import { ageLabel, ageTimestamp, fmtDate, sortByAge } from '../lib/util'
 import AccountAvatar from '../components/AccountAvatar'
 import ProgressModal from '../components/ProgressModal'
 
@@ -59,13 +59,21 @@ export default function TdataTab({ accounts, onDone }) {
   const [archives, setArchives] = useState([])
 
   const onCount = useMemo(() => accounts.filter((a) => a.has_2fa).length, [accounts])
-  const offCount = accounts.length - onCount
+  const doneCount = useMemo(() => accounts.filter((a) => a.tdata_done_at).length, [accounts])
+  // "2FA off" means ready to convert: no 2FA and not built yet.
+  const offCount = useMemo(
+    () => accounts.filter((a) => !a.has_2fa && !a.tdata_done_at && a.sell_source !== 'security').length,
+    [accounts],
+  )
   const aged30 = useMemo(() => accounts.filter((a) => (ageDays(a) || 0) >= 30).length, [accounts])
 
-  const sideList = useMemo(
-    () => accounts.filter((a) => (side === 'on' ? a.has_2fa : !a.has_2fa)),
-    [accounts, side],
-  )
+  const sideList = useMemo(() => {
+    if (side === 'on') return accounts.filter((a) => a.has_2fa)
+    if (side === 'done') return accounts.filter((a) => a.tdata_done_at)
+    return accounts.filter(
+      (a) => !a.has_2fa && !a.tdata_done_at && a.sell_source !== 'security',
+    )
+  }, [accounts, side])
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -134,7 +142,7 @@ export default function TdataTab({ accounts, onDone }) {
     if (!ids.length) return toast.error('Select accounts first')
     if (!confirm(`Turn OFF 2FA on ${ids.length} account(s)?\n\nThe saved password from login is tried first, then the password list.`)) return
     await run(`2FA off (${ids.length})`, (onEvent) =>
-      Endpoints.bulk2faOff({ account_ids: ids, password_bank: bankList() }, onEvent))
+      Endpoints.bulk2faOff({ account_ids: ids, password_bank: bankList(), source: 'tdata' }, onEvent))
     setIds([])
     // the accounts just moved to the "2FA off" side
     setSide('off')
@@ -233,6 +241,19 @@ export default function TdataTab({ accounts, onDone }) {
     }
   }
 
+  async function moveBack() {
+    if (!ids.length) return toast.error('Select accounts first')
+    if (!confirm(`Move ${ids.length} account(s) back to the 2FA off list?`)) return
+    try {
+      await Endpoints.tdataDoneReset(ids)
+      setIds([])
+      onDone?.()
+      toast.success('Moved back to 2FA off')
+    } catch (error) {
+      toast.error(error.message)
+    }
+  }
+
   async function clearConverted() {
     if (!confirm('Delete every converted tdata folder inside the app?')) return
     try {
@@ -277,6 +298,7 @@ export default function TdataTab({ accounts, onDone }) {
       if (result.ok) {
         toast.success(`Zip ready: ${result.filename}`)
         refreshArchives()
+        onDone?.()
       } else {
         toast.error(result.error || 'Nothing was exported')
       }
@@ -307,9 +329,9 @@ export default function TdataTab({ accounts, onDone }) {
             <div className="micro-label">Tdata workspace</div>
             <h1 className="display-title text-[28px] mt-1">Sell-ready account bundles</h1>
             <p className="text-sm text-muted mt-2 max-w-[70ch] leading-6">
-              Every account with its age, 2FA state and phone number. Turn 2FA off, then
-              match real Telegram Desktop tdata folders to accounts and build the zip
-              AccsMarket expects. The app validates the folders before writing anything.
+              The tdata selling flow. Accounts turned off here stay out of <b>For Sell</b>, and
+              For Sell only shows accounts whose 2FA you turned off in <b>Security</b>. Convert,
+              then build the AccsMarket zip; built accounts move to the <b>Done</b> list.
             </p>
           </div>
           <div className="flex gap-2 flex-wrap">
@@ -330,20 +352,27 @@ export default function TdataTab({ accounts, onDone }) {
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         {/* accounts */}
         <section className="nb-card p-5 xl:col-span-2">
-          <div className="flex gap-1">
+          <div className="grid grid-cols-3 gap-1">
             <button
               type="button"
-              className={'nb-tab flex-1 ' + (side === 'off' ? 'nb-tab-active' : '')}
+              className={'nb-tab ' + (side === 'off' ? 'nb-tab-active' : '')}
               onClick={() => switchSide('off')}
             >
               2FA off · {offCount}
             </button>
             <button
               type="button"
-              className={'nb-tab flex-1 ' + (side === 'on' ? 'nb-tab-active' : '')}
+              className={'nb-tab ' + (side === 'on' ? 'nb-tab-active' : '')}
               onClick={() => switchSide('on')}
             >
               2FA on · {onCount}
+            </button>
+            <button
+              type="button"
+              className={'nb-tab ' + (side === 'done' ? 'nb-tab-active' : '')}
+              onClick={() => switchSide('done')}
+            >
+              Done · {doneCount}
             </button>
           </div>
 
@@ -404,9 +433,11 @@ export default function TdataTab({ accounts, onDone }) {
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-[11px] font-mono">{ageLabel(a.tg_since) || 'unknown'}</div>
-                    {days !== null && days >= 30 && (
+                    {side === 'done' && a.tdata_done_at ? (
+                      <div className="text-[9px] text-muted">done {fmtDate(a.tdata_done_at)}</div>
+                    ) : days !== null && days >= 30 ? (
                       <span className="nb-badge bg-brand-ok text-black !text-[9px]">1mo+</span>
-                    )}
+                    ) : null}
                   </div>
                   <span
                     className={
@@ -420,7 +451,12 @@ export default function TdataTab({ accounts, onDone }) {
             })}
             {!shown.length && (
               <div className="text-sm text-muted py-8 text-center">
-                Nothing here. {side === 'on' ? 'No account has 2FA on.' : 'Every account has 2FA on.'}
+                Nothing here.{' '}
+                {side === 'on'
+                  ? 'No account has 2FA on.'
+                  : side === 'done'
+                    ? 'No tdata built yet — convert an account first.'
+                    : 'Every 2FA-off account already has its tdata.'}
               </div>
             )}
           </div>
@@ -428,6 +464,7 @@ export default function TdataTab({ accounts, onDone }) {
 
         {/* actions */}
         <div className="space-y-4">
+          {side !== 'done' && (
           <section className="nb-card p-5">
             <div className="micro-label">{side === 'on' ? '2FA on · turn it off' : '2FA off · turn it on'}</div>
             <h2 className="display-title text-[20px] mt-1">
@@ -484,6 +521,22 @@ export default function TdataTab({ accounts, onDone }) {
               />
             </label>
           </section>
+          )}
+
+          {side === 'done' && (
+            <section className="nb-card p-5">
+              <div className="micro-label">Tdata done</div>
+              <h2 className="display-title text-[20px] mt-1">Already converted</h2>
+              <p className="text-[11px] text-muted mt-2 leading-5">
+                These accounts already have a tdata folder, so they no longer appear in the
+                2FA off list. Select a few and press <b>Auto-convert</b> to rebuild them, or
+                <b> Build zip</b> to export them again.
+              </p>
+              <button className="nb-btn w-full mt-3" onClick={moveBack} disabled={!ids.length}>
+                Move back to 2FA OFF · {ids.length}
+              </button>
+            </section>
+          )}
 
           <section className="nb-card p-5">
             <div className="micro-label">Build zip</div>

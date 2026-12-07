@@ -472,7 +472,7 @@ function Bulk2faPanel({ accounts, onChange }) {
       )) return
       setBusy(true)
       await run(`2FA off — ${ids.length} account(s)`, (onEvent) =>
-        Endpoints.bulk2faOff({ account_ids: ids, password_bank: bank }, onEvent))
+        Endpoints.bulk2faOff({ account_ids: ids, password_bank: bank, source: 'security' }, onEvent))
       setBusy(false)
       onChange?.()
       return

@@ -35,6 +35,11 @@ class Account(Base):
     # Only gifts younger than Telegram's 7-day window can still be converted.
     gifts_convertible: Mapped[int] = mapped_column(Integer, default=0)
     gifts_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Where 2FA was switched off from: "security" (For Sell) or "tdata" (Tdata
+    # export). Keeps the two sell flows apart.
+    sell_source: Mapped[str] = mapped_column(String(16), default="")
+    # Set once a tdata folder was built for this account in the Tdata tab.
+    tdata_done_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     is_online: Mapped[bool] = mapped_column(Boolean, default=False)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

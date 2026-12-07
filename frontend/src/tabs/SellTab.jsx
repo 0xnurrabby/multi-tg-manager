@@ -252,7 +252,9 @@ export default function SellTab({ accounts, onChange }) {
   const list = useMemo(() => {
     const needle = q.trim().toLowerCase()
     return sortByAge(accounts
-      .filter((a) => !a.has_2fa)
+      // Only accounts whose 2FA was switched off from the Security tab belong
+      // here. Tdata exports keep their own list and never leak into For Sell.
+      .filter((a) => !a.has_2fa && a.sell_source === 'security')
       .filter((a) => a.status === 'connected')
       .filter((a) => {
         if (!needle) return true
@@ -268,9 +270,10 @@ export default function SellTab({ accounts, onChange }) {
         <div className="micro-label">For sell</div>
         <div className="display-title text-[26px] mt-2">Accounts without 2FA</div>
         <div className="text-sm text-muted mt-2 max-w-[70ch] leading-6">
-          Every account with Two-Step Verification <b>off</b>. Open one to see its latest
-          Telegram codes, then <b>Logout from all</b> to remove every device except the
-          session you keep (the buyer bot) — so the sale bot never sees extra devices.
+          Only accounts whose Two-Step Verification was turned off from{' '}
+          <b>Security → Bulk action</b>. Accounts prepared in the <b>Tdata</b> tab are kept
+          separate and never appear here. Open one to see its latest Telegram codes, then{' '}
+          <b>Logout from all</b> to remove every device except the session you keep.
         </div>
         <div className="flex items-center gap-2 mt-3 flex-wrap">
           <input
@@ -294,9 +297,10 @@ export default function SellTab({ accounts, onChange }) {
       {list.length === 0 && (
         <div className="empty-state">
           <span className="empty-icon">◎</span>
-          <div className="empty-title">No 2FA-off accounts</div>
-          <div className="text-sm max-w-[44ch]">
-            Turn 2FA off from Security → Two-step password, and the account will show up here.
+          <div className="empty-title">No accounts from Security</div>
+          <div className="text-sm max-w-[48ch]">
+            Turn 2FA off from <b>Security → Bulk action</b> and the account will show up here.
+            Accounts turned off inside the Tdata tab stay in Tdata.
           </div>
         </div>
       )}

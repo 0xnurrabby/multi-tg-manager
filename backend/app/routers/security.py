@@ -407,11 +407,16 @@ def _is_wrong_password(e: Exception) -> bool:
     return "PASSWORD_HASH_INVALID" in str(e).upper()
 
 
-async def _set_account_2fa(account_id: int, value: bool) -> None:
+async def _set_account_2fa(account_id: int, value: bool, source: str = "") -> None:
     async with AsyncSessionLocal() as s:
         acc = await s.get(Account, account_id)
         if acc:
             acc.has_2fa = value
+            if value:
+                # 2FA back on: the account is no longer sell-ready.
+                acc.sell_source = ""
+            elif source:
+                acc.sell_source = source
             await s.commit()
 
 
@@ -434,7 +439,7 @@ async def bulk_2fa_off(body: Bulk2faOffIn, db: AsyncSession = Depends(get_db)):
         phone = phone_by_id.get(aid, "")
         pw = await cli(GetPasswordRequest())
         if not getattr(pw, "has_password", False):
-            await _set_account_2fa(aid, False)
+            await _set_account_2fa(aid, False, body.source)
             return "ok", "2FA already off"
 
         saved = await secrets_store.get_2fa(phone)
@@ -452,7 +457,7 @@ async def bulk_2fa_off(body: Bulk2faOffIn, db: AsyncSession = Depends(get_db)):
         for i, cand in enumerate(candidates, 1):
             try:
                 await cli.edit_2fa(current_password=cand)
-                await _set_account_2fa(aid, False)
+                await _set_account_2fa(aid, False, body.source)
                 return "ok", f"2FA turned off (try {i})"
             except FloodWaitError:
                 raise
@@ -494,6 +499,7 @@ async def bulk_2fa(body: Bulk2faIn, db: AsyncSession = Depends(get_db)):
             acc = await s.get(Account, account_id)
             if acc:
                 acc.has_2fa = True
+                acc.sell_source = ""
                 await s.commit()
 
     async def _save_warn(phone: str) -> str:

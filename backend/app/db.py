@@ -124,6 +124,14 @@ async def _migrate_sqlite(conn):
         await conn.exec_driver_sql(
             "ALTER TABLE accounts ADD COLUMN gifts_checked_at DATETIME"
         )
+    if "sell_source" not in account_cols:
+        await conn.exec_driver_sql(
+            "ALTER TABLE accounts ADD COLUMN sell_source VARCHAR(16) DEFAULT ''"
+        )
+    if "tdata_done_at" not in account_cols:
+        await conn.exec_driver_sql(
+            "ALTER TABLE accounts ADD COLUMN tdata_done_at DATETIME"
+        )
 
     res = await conn.exec_driver_sql("PRAGMA table_info('ai_chat_profiles')")
     prof_cols = {row[1] for row in res.all()}

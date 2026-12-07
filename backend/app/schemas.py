@@ -31,6 +31,9 @@ class AccountOut(BaseModel):
     gifts_stars: int = 0
     gifts_convertible: int = 0
     gifts_checked_at: Optional[datetime] = None
+    # "security" or "tdata" - which flow switched 2FA off.
+    sell_source: str = ""
+    tdata_done_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -324,6 +327,8 @@ class ResetCancelIn(BaseModel):
 class Bulk2faOffIn(BaseModel):
     account_ids: list[int]
     password_bank: list[str] = Field(default_factory=list)
+    # Which flow switched 2FA off: "security" (For Sell) or "tdata".
+    source: str = ""
 
 
 class LogoutAllIn(BaseModel):

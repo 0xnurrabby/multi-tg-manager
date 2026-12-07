@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import secrets_store
 from ..config import settings
-from ..db import get_db
+from ..db import AsyncSessionLocal, get_db
 from ..models import Account
 from ..schemas import TdataConvertIn, TdataExportIn, TdataPublishIn, TdataScanIn
 
@@ -308,6 +308,17 @@ def _build_per_account(target: Path, jobs: list[tuple[Account, Path]], passwords
     return {"written": written, "lines": len(written)}
 
 
+async def _mark_tdata_done(account_ids: list[int]) -> None:
+    if not account_ids:
+        return
+    async with AsyncSessionLocal() as session:
+        for account_id in account_ids:
+            acc = await session.get(Account, account_id)
+            if acc:
+                acc.tdata_done_at = datetime.utcnow()
+        await session.commit()
+
+
 async def _prepare_jobs(
     db: AsyncSession,
     account_ids: list[int],
@@ -396,6 +407,8 @@ async def export(body: TdataExportIn, db: AsyncSession = Depends(get_db)):
             "filename": "",
             "size": 0,
         }
+
+    await _mark_tdata_done([row["id"] for row in built["written"]])
 
     return {
         "ok": True,
@@ -648,6 +661,7 @@ async def convert_sessions(body: TdataConvertIn, db: AsyncSession = Depends(get_
             name = f"{acc.first_name or ''} {acc.last_name or ''}".strip() or acc.phone
             try:
                 await _convert_one(acc, out_root)
+                await _mark_tdata_done([acc.id])
                 done += 1
                 status, detail = "ok", "tdata ready"
             except Exception as exc:  # noqa: BLE001 - one account must not stop the run
@@ -679,6 +693,19 @@ async def convert_sessions(body: TdataConvertIn, db: AsyncSession = Depends(get_
         }) + "\n"
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+@router.post("/done/reset")
+async def reset_done(body: TdataConvertIn, db: AsyncSession = Depends(get_db)):
+    """Move accounts back to the 2FA-off list (forget the tdata-done flag)."""
+    if not body.account_ids:
+        raise HTTPException(400, "Select at least one account")
+    res = await db.execute(select(Account).where(Account.id.in_(body.account_ids)))
+    rows = list(res.scalars().all())
+    for acc in rows:
+        acc.tdata_done_at = None
+    await db.commit()
+    return {"ok": True, "count": len(rows)}
 
 
 @router.delete("/source")
