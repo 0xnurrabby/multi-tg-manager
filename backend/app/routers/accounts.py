@@ -1,8 +1,10 @@
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select, func, delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timedelta
 import asyncio
+import json
 import logging
 import tempfile
 from pathlib import Path
@@ -11,7 +13,7 @@ from ..db import get_db, AsyncSessionLocal
 from ..models import Account, SecurityMessage, PendingLogin, GoneAccount
 from ..schemas import (
     AccountOut, GoneAccountOut, StatsOut, SendCodeIn, SignInIn,
-    QrStartOut, QrPollIn, QrSubmit2faIn, RemoveAllAccountsIn,
+    QrStartOut, QrPollIn, QrSubmit2faIn, RemoveAllAccountsIn, ScanConnectionsIn,
 )
 from ..tg_manager import manager, record_gone_account
 from ..auth import verify_app_password
@@ -143,6 +145,96 @@ async def remove_disconnected_accounts(db: AsyncSession = Depends(get_db)):
     if accounts:
         await db.commit()
     return {"ok": True, "removed": len(accounts)}
+
+
+@router.post("/accounts/scan_connections")
+async def scan_connections(body: ScanConnectionsIn, db: AsyncSession = Depends(get_db)):
+    """Really connect every account and rewrite its status.
+
+    Stale "connected" rows (client lost) become "disconnected", so the existing
+    Remove disconnected action can clean them out.
+    """
+    query = select(Account)
+    if body.account_ids:
+        query = query.where(Account.id.in_(body.account_ids))
+    res = await db.execute(query.order_by(Account.id))
+    rows = list(res.scalars().all())
+    if not rows:
+        raise HTTPException(400, "No accounts to scan")
+
+    total = len(rows)
+    names = {
+        a.id: (f"{a.first_name or ''} {a.last_name or ''}".strip() or a.phone)
+        for a in rows
+    }
+    queue: asyncio.Queue = asyncio.Queue()
+    sem = asyncio.Semaphore(20)
+
+    async def one(acc: Account):
+        async with sem:
+            status, detail = "failed", "not connected"
+            try:
+                cli = manager.get(acc.id)
+                if cli is None:
+                    cli = await asyncio.wait_for(
+                        manager.start_client(acc, sync_profile=False, backfill=False),
+                        timeout=30,
+                    )
+                elif not cli.is_connected():
+                    await asyncio.wait_for(cli.connect(), timeout=30)
+                    if not await cli.is_user_authorized():
+                        raise RuntimeError("not authorized")
+                if cli and cli.is_connected():
+                    status, detail = "ok", "connected"
+            except asyncio.TimeoutError:
+                detail = "timeout"
+            except Exception as exc:  # noqa: BLE001 - reported per account
+                detail = str(exc)[:140] or type(exc).__name__
+
+            try:
+                async with AsyncSessionLocal() as session:
+                    row = await session.get(Account, acc.id)
+                    if row:
+                        row.status = "connected" if status == "ok" else "disconnected"
+                        await session.commit()
+            except Exception:  # noqa: BLE001 - keep scanning
+                pass
+            await queue.put({"id": acc.id, "status": status, "detail": detail})
+
+    tasks = [asyncio.create_task(one(acc)) for acc in rows]
+
+    async def gen():
+        finished = connected = failed = 0
+        while finished < total:
+            item = await queue.get()
+            finished += 1
+            if item["status"] == "ok":
+                connected += 1
+            else:
+                failed += 1
+            yield json.dumps({
+                "type": "progress",
+                "total": total,
+                "current": finished,
+                "success": connected,
+                "failed": failed,
+                "skipped": 0,
+                "pending": total - finished,
+                "account_name": names.get(item["id"], ""),
+                "status": item["status"],
+                "detail": item["detail"],
+            }) + "\n"
+        yield json.dumps({
+            "type": "done",
+            "total": total,
+            "success": connected,
+            "failed": failed,
+            "skipped": 0,
+            "pending": 0,
+            "not_connected": failed,
+        }) + "\n"
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
 
 
 @router.get("/accounts/{account_id}", response_model=AccountOut)

@@ -117,6 +117,7 @@ export const Endpoints = {
   deleteAccount: (id) => api.del(`/api/accounts/${id}`),
   removeAllAccounts: (password) => api.post('/api/accounts/remove_all', { password }),
   removeDisconnected: () => api.post('/api/accounts/remove_disconnected'),
+  scanConnections: (onEvent) => streamNDJSON('/api/accounts/scan_connections', {}, onEvent),
 
   // gone / banned account history
   goneAccounts: () => api.get('/api/gone_accounts'),

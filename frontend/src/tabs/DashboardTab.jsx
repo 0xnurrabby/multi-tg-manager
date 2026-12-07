@@ -5,6 +5,9 @@ import { Endpoints } from '../lib/api'
 import AccountAvatar from '../components/AccountAvatar'
 import Icon from '../components/Icon'
 import StarsModal from '../components/StarsModal.jsx'
+import ProgressModal from '../components/ProgressModal.jsx'
+import { useToast } from '../lib/toast.jsx'
+import { useBulkProgress } from '../lib/useBulkProgress'
 
 function Stat({ label, value, accent, hint }) {
   return (
@@ -55,6 +58,9 @@ export default function DashboardTab({ stats, accounts, onSelect, onOpenAlert, o
   const [recentAlerts, setRecentAlerts] = useState([])
   const [marking, setMarking] = useState(false)
   const [starsOpen, setStarsOpen] = useState(false)
+  const [connBusy, setConnBusy] = useState(false)
+  const toast = useToast()
+  const { progress, run, close } = useBulkProgress()
 
   useEffect(() => {
     Endpoints.securityMessages(undefined, true).then((m) => setRecentAlerts((m || []).slice(0, 10))).catch(() => {})
@@ -95,6 +101,39 @@ export default function DashboardTab({ stats, accounts, onSelect, onOpenAlert, o
   const totalGifts = accounts.reduce((sum, a) => sum + (a.gifts_stars || 0), 0)
   const convertibleGifts = accounts.reduce((sum, a) => sum + (a.gifts_convertible || 0), 0)
   const starAccounts = accounts.filter((a) => (a.stars_balance || 0) > 0).length
+  // Count from stats so the card is right before the account list finishes loading.
+  const notConnected = Math.max(stats.total - stats.connected - stats.banned, 0)
+
+  async function scanConnections() {
+    setConnBusy(true)
+    try {
+      await run('Scan connections', (onEvent) => Endpoints.scanConnections(onEvent))
+      onChange?.()
+      toast.success('Connection scan finished')
+    } catch (error) {
+      toast.error(error.message)
+    } finally {
+      setConnBusy(false)
+    }
+  }
+
+  async function removeNotConnected() {
+    if (!notConnected) return
+    if (!confirm(
+      `Remove ${notConnected} not-connected account(s) from TG Manager?\n\n` +
+      'Their session files and stored codes are deleted. This cannot be undone.',
+    )) return
+    setConnBusy(true)
+    try {
+      const result = await Endpoints.removeDisconnected()
+      toast.success(`Removed ${result.removed} account(s)`)
+      onChange?.()
+    } catch (error) {
+      toast.error(error.message)
+    } finally {
+      setConnBusy(false)
+    }
+  }
 
   return (
     <div className="space-y-8">
@@ -153,6 +192,38 @@ export default function DashboardTab({ stats, accounts, onSelect, onOpenAlert, o
           {totalStars.toLocaleString()}
         </div>
       </button>
+
+      {/* CONNECTIONS */}
+      <section className="nb-card p-5 flex flex-col sm:flex-row sm:items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="micro-label">Connections</div>
+          <div className="display-title text-[22px] mt-1">
+            {stats.connected} connected
+            <span className="text-muted"> · </span>
+            {notConnected} not connected
+          </div>
+          <div className="text-[11px] text-muted mt-1 max-w-[70ch] leading-4">
+            Scan actually connects every account and rewrites its status, so dead rows stop
+            blocking 2FA and bulk actions. Then remove them in one click.
+          </div>
+        </div>
+        <div className="flex gap-2 flex-wrap sm:justify-end">
+          <button
+            className="nb-btn !py-1.5 !px-3 text-xs"
+            onClick={scanConnections}
+            disabled={connBusy}
+          >
+            {connBusy ? 'Scanning…' : 'Scan connections'}
+          </button>
+          <button
+            className="nb-btn-err !py-1.5 !px-3 text-xs"
+            onClick={removeNotConnected}
+            disabled={connBusy || !notConnected}
+          >
+            Remove not connected ({notConnected})
+          </button>
+        </div>
+      </section>
 
       {/* HEALTH */}
       <div className="nb-card p-5">
@@ -322,6 +393,8 @@ export default function DashboardTab({ stats, accounts, onSelect, onOpenAlert, o
           onRefresh={onChange}
         />
       )}
+
+      <ProgressModal progress={progress} onClose={close} />
     </div>
   )
 }

@@ -44,6 +44,11 @@ class StarsScanIn(BaseModel):
     account_ids: list[int] = Field(default_factory=list)
 
 
+class ScanConnectionsIn(BaseModel):
+    # Empty = every account.
+    account_ids: list[int] = Field(default_factory=list)
+
+
 class StarsSendIn(BaseModel):
     account_ids: list[int]
     post_link: str
