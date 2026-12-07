@@ -22,6 +22,7 @@ function SellAccount({ account, onChange }) {
   const [messages, setMessages] = useState([])
   const [sessions, setSessions] = useState([])
   const [busy, setBusy] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
 
   const load = useCallback(async () => {
     setBusy(true)
@@ -48,6 +49,22 @@ function SellAccount({ account, onChange }) {
     .filter((s) => !s.is_current)
     .sort((a, b) => (Date.parse(b.date_created || 0) || 0) - (Date.parse(a.date_created || 0) || 0))[0]?.hash
   const name = `${account.first_name || ''} ${account.last_name || ''}`.trim() || account.phone
+
+  // Pull fresh 777000 messages (OTP, new login, 2FA change) and reload the
+  // panels, so the list is current without closing and reopening the card.
+  async function refreshAll() {
+    setRefreshing(true)
+    try {
+      await Endpoints.backfillSecurity(account.id, 50).catch(() => {})
+      await load()
+      onChange?.()
+      toast.success('Messages refreshed')
+    } catch (e) {
+      toast.error(e.message)
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   async function logoutAll() {
     if (!confirm(
@@ -122,6 +139,14 @@ function SellAccount({ account, onChange }) {
             {messages[0]?.received_at ? ` · last message ${fmtTime(messages[0].received_at)}` : ''}
           </div>
         </div>
+        <button
+          className="nb-btn !py-1 !px-3 text-xs"
+          disabled={busy || refreshing}
+          onClick={refreshAll}
+          title="Pull the latest OTP / new login messages"
+        >
+          {refreshing ? 'Refreshing…' : 'Refresh'}
+        </button>
         <button className="nb-btn !py-1 !px-3 text-xs" disabled={busy} onClick={() => setOpen((v) => !v)}>
           {open ? 'Hide' : 'Codes & sessions'}
         </button>
