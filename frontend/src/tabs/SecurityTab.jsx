@@ -427,12 +427,14 @@ function Bulk2faPanel({ accounts, onChange }) {
   }, [open])
 
   const q = query.trim().toLowerCase()
+  // Only live accounts can change 2FA; a dead row would just say "not connected".
+  const liveAccounts = accounts.filter((a) => a.status === 'connected')
   const filtered = sortByAge(q
-    ? accounts.filter((a) =>
+    ? liveAccounts.filter((a) =>
         `${a.first_name || ''} ${a.last_name || ''} ${a.phone || ''} ${a.username || ''}`
           .toLowerCase()
           .includes(q))
-    : accounts)
+    : liveAccounts)
 
   const allChecked = filtered.length > 0 && filtered.every((a) => ids.includes(a.id))
   const no2fa = filtered.filter((a) => !a.has_2fa)
@@ -463,16 +465,28 @@ function Bulk2faPanel({ accounts, onChange }) {
   async function start() {
     if (ids.length === 0) { toast.error('Pick at least one account'); return }
 
+    // A dead account can never change 2FA; drop it before the run instead of
+    // showing a wall of "not connected".
+    const liveIds = ids.filter((id) =>
+      accounts.some((a) => a.id === id && a.status === 'connected'))
+    if (liveIds.length === 0) {
+      toast.error('None of the selected accounts are connected. Scan + remove dead ones on Home.')
+      return
+    }
+    if (liveIds.length < ids.length) {
+      toast.info(`${ids.length - liveIds.length} not-connected account(s) skipped`)
+    }
+
     if (mode === 'off') {
       if (!confirm(
-        `Turn OFF Two-Step Verification on ${ids.length} account(s)?\n\n` +
+        `Turn OFF Two-Step Verification on ${liveIds.length} account(s)?\n\n` +
         `Each account's remembered password is tried first` +
         `${bank.length ? `, then your ${bank.length} listed password(s)` : ''} ` +
         `(max 5 tries per account).`
       )) return
       setBusy(true)
-      await run(`2FA off — ${ids.length} account(s)`, (onEvent) =>
-        Endpoints.bulk2faOff({ account_ids: ids, password_bank: bank, source: 'security' }, onEvent))
+      await run(`2FA off — ${liveIds.length} account(s)`, (onEvent) =>
+        Endpoints.bulk2faOff({ account_ids: liveIds, password_bank: bank, source: 'security' }, onEvent))
       setBusy(false)
       onChange?.()
       return
@@ -482,14 +496,14 @@ function Bulk2faPanel({ accounts, onChange }) {
     if (newPwd.trim() !== newPwd2.trim()) { toast.error('New passwords do not match'); return }
     if (!confirm(
       allNo2fa
-        ? `Add 2FA to ${ids.length} account(s) that currently have no 2FA?\n\nNo current password is needed for these accounts.`
-        : `Set/change the Two-Step password on ${ids.length} account(s)?\n\n` +
+        ? `Add 2FA to ${liveIds.length} account(s) that currently have no 2FA?\n\nNo current password is needed for these accounts.`
+        : `Set/change the Two-Step password on ${liveIds.length} account(s)?\n\n` +
           `For accounts that already have 2FA, your remembered passwords` +
           `${bank.length ? ` and ${bank.length} entered password(s)` : ''} are tried (up to 5 per account).`
     )) return
     setBusy(true)
-    await run(`Bulk 2FA — ${ids.length} account(s)`, (onEvent) =>
-      Endpoints.bulk2fa({ account_ids: ids, new_password: newPwd, hint, password_bank: bank }, onEvent))
+    await run(`Bulk 2FA — ${liveIds.length} account(s)`, (onEvent) =>
+      Endpoints.bulk2fa({ account_ids: liveIds, new_password: newPwd, hint, password_bank: bank }, onEvent))
     setBusy(false)
     onChange?.()
   }
@@ -620,6 +634,14 @@ function Bulk2faPanel({ accounts, onChange }) {
                   Select without 2FA ({no2fa.length})
                 </button>
               )}
+              {accounts.length > liveAccounts.length && (
+                <span
+                  className="nb-badge bg-brand-warn text-black"
+                  title="They cannot change 2FA. Scan and remove them from Home."
+                >
+                  {accounts.length - liveAccounts.length} not connected hidden
+                </span>
+              )}
               <span className="text-xs opacity-70 ml-auto">{ids.length} selected</span>
             </div>
 
@@ -648,7 +670,7 @@ function Bulk2faPanel({ accounts, onChange }) {
                 </label>
               ))}
               {filtered.length === 0 && (
-                <div className="text-xs text-muted px-2 py-3">No account matches “{query}”.</div>
+                <div className="text-xs text-muted px-2 py-3">No connected account matches “{query}”.</div>
               )}
             </div>
           </div>

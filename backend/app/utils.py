@@ -97,7 +97,7 @@ async def bulk_stream(
     action(client, account_id) -> (status, detail) coroutine. status 'ok' or 'pending'.
         Raise for failures (mapped via friendly_error). Expected/non-fatal errors
         (see SOFT_SKIP_ERRORS) become a soft 'skipped' instead of 'failed'.
-        Accounts that aren't connected are skipped automatically.
+        A dead client is reconnected first; accounts that still fail are skipped.
     on_success(account_id): optional side-effect after a non-failing action.
     concurrency: how many accounts run at once (defaults to settings.CONCURRENCY).
 
@@ -120,9 +120,41 @@ async def bulk_stream(
     sem = asyncio.Semaphore(conc)
     out_q: asyncio.Queue = asyncio.Queue()
 
+    async def ensure_client(aid: int):
+        """Return a live client, reconnecting the account if its client dropped."""
+        cli = manager.get(aid)
+        if cli is not None:
+            try:
+                if cli.is_connected():
+                    return cli
+                await asyncio.wait_for(cli.connect(), timeout=30)
+                if cli.is_connected() and await cli.is_user_authorized():
+                    return cli
+            except Exception:  # noqa: BLE001 - fall through to a clean restart
+                pass
+            try:
+                await manager.stop_client(aid)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+
+        from .db import AsyncSessionLocal
+        from .models import Account
+
+        try:
+            async with AsyncSessionLocal() as session:
+                acc = await session.get(Account, aid)
+            if not acc:
+                return None
+            return await asyncio.wait_for(
+                manager.start_client(acc, sync_profile=False, backfill=False),
+                timeout=30,
+            )
+        except Exception:  # noqa: BLE001 - reported as "not connected"
+            return None
+
     async def worker(aid: int, phone: str, name: str):
         async with sem:
-            cli = manager.get(aid)
+            cli = await ensure_client(aid)
             if not cli:
                 row = {"id": aid, "phone": phone, "name": name,
                        "status": "skipped", "detail": "not connected"}

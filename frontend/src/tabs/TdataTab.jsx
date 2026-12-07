@@ -141,9 +141,13 @@ export default function TdataTab({ accounts, onDone }) {
 
   async function turnOff2fa() {
     if (!ids.length) return toast.error('Select accounts first')
-    if (!confirm(`Turn OFF 2FA on ${ids.length} account(s)?\n\nThe saved password from login is tried first, then the password list.`)) return
-    await run(`2FA off (${ids.length})`, (onEvent) =>
-      Endpoints.bulk2faOff({ account_ids: ids, password_bank: bankList(), source: 'tdata' }, onEvent))
+    const liveIds = ids.filter((id) =>
+      accounts.some((a) => a.id === id && a.status === 'connected'))
+    if (!liveIds.length) return toast.error('Selected accounts are not connected')
+    if (liveIds.length < ids.length) toast.info(`${ids.length - liveIds.length} not-connected skipped`)
+    if (!confirm(`Turn OFF 2FA on ${liveIds.length} account(s)?\n\nThe saved password from login is tried first, then the password list.`)) return
+    await run(`2FA off (${liveIds.length})`, (onEvent) =>
+      Endpoints.bulk2faOff({ account_ids: liveIds, password_bank: bankList(), source: 'tdata' }, onEvent))
     setIds([])
     // the accounts just moved to the "2FA off" side
     setSide('off')
@@ -154,10 +158,13 @@ export default function TdataTab({ accounts, onDone }) {
     if (!ids.length) return toast.error('Select accounts first')
     if (!newPassword.trim()) return toast.error('Write the new 2FA password')
     if (newPassword.trim().length < 6) return toast.error('Telegram needs at least 6 characters')
-    if (!confirm(`Turn ON 2FA for ${ids.length} account(s)?\n\nThe same password is used for every selected account.`)) return
-    await run(`2FA on (${ids.length})`, (onEvent) =>
+    const liveIds = ids.filter((id) =>
+      accounts.some((a) => a.id === id && a.status === 'connected'))
+    if (!liveIds.length) return toast.error('Selected accounts are not connected')
+    if (!confirm(`Turn ON 2FA for ${liveIds.length} account(s)?\n\nThe same password is used for every selected account.`)) return
+    await run(`2FA on (${liveIds.length})`, (onEvent) =>
       Endpoints.bulk2fa({
-        account_ids: ids,
+        account_ids: liveIds,
         new_password: newPassword.trim(),
         hint: newHint.trim(),
         password_bank: bankList(),
